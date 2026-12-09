@@ -1,0 +1,130 @@
+"""スキル・属性・定数（仕様書 v2.3）。数値はすべて調整用の仮値です。"""
+from dataclasses import dataclass
+
+# ---------- 属性 ----------
+MAGIC_ELEMENTS = ["火", "水", "木", "風", "土", "雷"]          # 基礎魔法スキル
+PHYS_ELEMENTS = ["打撃", "斬撃", "射撃"]                       # 物理スキル
+SPECIAL_ELEMENTS = ["祝福", "呪怨"]                            # 特殊魔法スキル（変わり種）
+ALL_ELEMENTS = MAGIC_ELEMENTS + PHYS_ELEMENTS                  # 得意・苦手・弱点・耐性の候補（9）
+ELEMENT_CHOICES = MAGIC_ELEMENTS + PHYS_ELEMENTS + SPECIAL_ELEMENTS
+
+# ---------- ステータス ----------
+STAT_KEYS = ["HP", "STR", "VIT", "MAT", "MDF", "AGI", "DEX", "LUK", "INT"]
+STAT_LABELS = {
+    "HP": "HP（体力）",
+    "STR": "STR（物理攻撃）",
+    "VIT": "VIT（物理防御）",
+    "MAT": "MAT（特殊攻撃）",
+    "MDF": "MDF（特殊防御）",
+    "AGI": "AGI（素早さ）",
+    "DEX": "DEX（クリティカル率）",
+    "LUK": "LUK（未実装）",
+    "INT": "INT（コスト上限）",
+}
+STAT_INIT = {k: 10 for k in STAT_KEYS}
+STAT_INIT["HP"] = 24            # HPステータス初期値 → 実数値120（HP = ステータス × 5）
+STAT_BONUS_MAX = 10             # 初期値から+10まで
+POINT_POOL = 20                 # 振り分け合計ポイント
+MAX_SKILLS = 5                  # スキル構成の上限数
+
+# ---------- 段階・数値 ----------
+TIERS_SINGLE = ["極小", "小", "中", "大", "特大", "究極"]
+TIERS_MULTI = ["極小", "小", "中", "大"]
+POWER_SINGLE = {"極小": 14, "小": 24, "中": 34, "大": 48, "特大": 72, "究極": 95}
+POWER_MULTI = {"極小": 9, "小": 17, "中": 24, "大": 35}
+COST_SINGLE = {"極小": 1, "小": 2, "中": 3, "大": 5, "特大": 7, "究極": 10}
+COST_MULTI = {"極小": 1, "小": 3, "中": 4, "大": 6}
+USES_SINGLE = {"極小": None, "小": 4, "中": 4, "大": 4, "特大": 2, "究極": 1}   # None = 無制限
+USES_MULTI = {"極小": 5, "小": 3, "中": 3, "大": 3}
+
+# 魔法名：属性 -> (単体6段階, 全体4段階)
+MAGIC_NAMES = {
+    "火": (["エンバーフレイム", "スコーチフレイム", "フレアフレイム", "ブレイズフレイム", "プロミネンス", "ムスペルヘイム"],
+           ["プチファイア", "ファイア", "ミドファイア", "ダイファイア"]),
+    "水": (["ドロップストリーム", "リップルストリーム", "サージストリーム", "タイダルストリーム", "ハイドロブラスト", "オケアノス"],
+           ["プチウェーブ", "ウェーブ", "ミドウェーブ", "ダイウェーブ"]),
+    "木": (["シードソーン", "ブランチソーン", "ヴァインソーン", "フォレストソーン", "エルダーランス", "ユグドラシル"],
+           ["プチブルーム", "ブルーム", "ミドブルーム", "ダイブルーム"]),
+    "風": (["ブリーズゲイル", "ガストゲイル", "スクォールゲイル", "テンペストゲイル", "トルネード", "ゼフィロス"],
+           ["プチウィンド", "ウィンド", "ミドウィンド", "ダイウィンド"]),
+    "土": (["ペブルロック", "ストーンロック", "ボルダーロック", "クラッグロック", "メテオ", "ガイア"],
+           ["プチアース", "アース", "ミドアース", "ダイアース"]),
+    "雷": (["ショックスパーク", "フラッシュスパーク", "アークスパーク", "プラズマスパーク", "ライトニング", "トールハンマー"],
+           ["プチサンダー", "サンダー", "ミドサンダー", "ダイサンダー"]),
+}
+
+SCOPE_TEXT = {"enemy_one": "単体", "enemy_all": "全体", "ally_one": "味方単体", "self": "自分", "none": ""}
+
+
+@dataclass(frozen=True)
+class Skill:
+    name: str
+    kind: str            # "magic" / "phys" / "special"
+    element: str
+    tier: str            # 段階（特殊魔法・ダメージゼロ技は ""）
+    scope: str           # "enemy_one" / "enemy_all" / "ally_one" / "self"
+    cost: int
+    uses: object         # int または None（無制限）
+    power: int = 0       # 基準威力（0ならダメージなし）
+    hits: int = 1        # 1回の使用で与える回数
+    flags: frozenset = frozenset()
+
+    def describe(self) -> str:
+        tier = f"{self.tier}・" if self.tier else ""
+        uses = "無制限" if self.uses is None else f"{self.uses}回"
+        return f"{tier}{SCOPE_TEXT[self.scope]}・コスト{self.cost}・{uses}"
+
+
+def _build_skills() -> dict:
+    out = {}
+
+    def add(s: Skill):
+        out[s.name] = s
+
+    # 基礎魔法
+    for el, (singles, multis) in MAGIC_NAMES.items():
+        for tier, name in zip(TIERS_SINGLE, singles):
+            add(Skill(name, "magic", el, tier, "enemy_one",
+                      COST_SINGLE[tier], USES_SINGLE[tier], POWER_SINGLE[tier]))
+        for tier, name in zip(TIERS_MULTI, multis):
+            add(Skill(name, "magic", el, tier, "enemy_all",
+                      COST_MULTI[tier], USES_MULTI[tier], POWER_MULTI[tier]))
+
+    F = frozenset
+    # 物理（打撃）
+    add(Skill("飛び蹴り", "phys", "打撃", "中", "enemy_one", 5, 3, POWER_SINGLE["中"],
+              flags=F({"charge"})))
+    add(Skill("スタンタップ", "phys", "打撃", "極小", "enemy_one", 5, None, POWER_SINGLE["極小"],
+              flags=F({"dash50"})))
+    add(Skill("ダブルパンチ", "phys", "打撃", "極小", "enemy_one", 2, 2, POWER_SINGLE["極小"], hits=2))
+    add(Skill("ジャブ", "phys", "打撃", "極小", "enemy_one", 1, 10, POWER_SINGLE["極小"]))
+    # 物理（射撃）
+    add(Skill("拡散弾オーバードロー", "phys", "射撃", "小", "enemy_all", 1, 2, POWER_MULTI["小"]))
+    add(Skill("拡散弾", "phys", "射撃", "極小", "enemy_all", 4, 4, POWER_MULTI["極小"], flags=F({"half"})))
+    add(Skill("通常弾二連撃ち", "phys", "射撃", "極小", "enemy_one", 3, None, POWER_SINGLE["極小"],
+              hits=2, flags=F({"half"})))
+    add(Skill("通常弾", "phys", "射撃", "極小", "enemy_all", 1, None, POWER_MULTI["極小"], flags=F({"half"})))
+    # 物理（斬撃）
+    add(Skill("隠しナイフ", "phys", "斬撃", "", "enemy_one", 0, None, 0, flags=F({"knife"})))
+    add(Skill("パワースラッシュ", "phys", "斬撃", "中", "enemy_one", 2, 5, POWER_SINGLE["中"]))
+    add(Skill("フルパワースラッシュ", "phys", "斬撃", "大", "enemy_one", 4, 1, POWER_SINGLE["大"],
+              flags=F({"first", "stop_chance"})))
+    add(Skill("納刀", "phys", "斬撃", "", "self", 2, 2, 0, flags=F({"sheathe"})))
+
+    # 特殊魔法（祝福・呪怨）
+    add(Skill("浄化", "special", "祝福", "", "ally_one", 3, 3))
+    add(Skill("守護", "special", "祝福", "", "self", 4, 3))
+    add(Skill("夢魔", "special", "呪怨", "", "enemy_one", 3, 2))
+    return out
+
+
+SKILLS = _build_skills()
+
+
+def skills_of_element(element: str) -> list:
+    return [s for s in SKILLS.values() if s.element == element]
+
+
+def cost_cap(int_value: int) -> int:
+    """INT初期値10でコスト上限8、2ptごとに+1（INT20で13）"""
+    return 8 + max(0, int_value - 10) // 2

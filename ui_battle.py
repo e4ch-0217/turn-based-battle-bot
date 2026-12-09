@@ -1,0 +1,606 @@
+"""募集・対戦セットアップ・行動の受付・対戦の進行（Discord側）"""
+import asyncio
+import random
+import traceback
+
+import discord
+
+from config import (
+    ALTERNATING_INPUT_SEC, CHANNEL_CLOSE_DELAY_SEC, RECRUIT_TIMEOUT_SEC,
+    SIMULTANEOUS_INPUT_SEC,
+)
+from game.data import SKILLS
+from game.engine import Action, Battle, Unit
+from messages import DEFAULT as M, text
+
+IN_USE: set[int] = set()            # 募集中・対戦中のキャラID（二重使用防止）
+CLOSED_CHANNELS: set[int] = set()   # 削除済み・削除予定の進行チャンネル
+MODE_NAMES = {"simultaneous": "同時進行法", "alternating": "交互進行法"}
+COLOR = 0xE67E22
+
+
+async def _err(i: discord.Interaction, msg: str):
+    await i.response.send_message(msg, ephemeral=True)
+
+
+def build_unit(cid: int, rec: dict, owner_id: int, team: int) -> Unit:
+    return Unit(
+        key=str(cid), owner_id=owner_id, name=rec["name"], team=team, stats=rec["stats"],
+        good=rec["good"], bad=rec["bad"], weak=rec["weak"], resist=rec["resist"],
+        skills=[SKILLS[n] for n in rec["skills"]],
+    )
+
+
+async def delete_channel(channel):
+    if channel.id in CLOSED_CHANNELS:
+        return
+    CLOSED_CHANNELS.add(channel.id)
+    try:
+        await channel.delete(reason="対戦の進行チャンネルを終了")
+    except discord.HTTPException:
+        pass
+
+
+# ---------- 進行チャンネルの終了 ----------
+class CloseView(discord.ui.View):
+    def __init__(self, channel, host_id: int):
+        super().__init__(timeout=CHANNEL_CLOSE_DELAY_SEC + 5)
+        self.channel = channel
+        self.host_id = host_id
+
+    @discord.ui.button(label=M["btn_close_now"], style=discord.ButtonStyle.danger)
+    async def close_now(self, i: discord.Interaction, b):
+        if i.user.id != self.host_id:
+            return await _err(i, "募集者のみ閉じられます")
+        await i.response.send_message(M["channel_closed"], ephemeral=True)
+        await delete_channel(self.channel)
+        self.stop()
+
+
+async def finish_channel(channel, host_id: int, own: bool):
+    if not own:
+        await channel.send("対戦が終了しました。")
+        return
+    await channel.send(
+        M["channel_close_notice"].format(seconds=CHANNEL_CLOSE_DELAY_SEC),
+        view=CloseView(channel, host_id),
+    )
+    await asyncio.sleep(CHANNEL_CLOSE_DELAY_SEC)
+    await delete_channel(channel)
+
+
+# ---------- キャラ選択 ----------
+class CharPick(discord.ui.View):
+    def __init__(self, chars: list, on_pick):
+        super().__init__(timeout=180)
+        opts = [discord.SelectOption(label=rec["name"][:100], value=str(cid),
+                                     description=f"スキル{len(rec['skills'])}個")
+                for cid, rec in chars[:25]]
+        sel = discord.ui.Select(placeholder="キャラを選択", options=opts)
+
+        async def cb(i: discord.Interaction):
+            await on_pick(i, int(sel.values[0]))
+            self.stop()
+
+        sel.callback = cb
+        self.add_item(sel)
+
+
+# ---------- 募集 ----------
+class Recruit:
+    def __init__(self, storage, channel, host_id: int, size: int, mode: str, max_turns: int | None):
+        self.storage = storage
+        self.channel = channel          # 募集チャンネル
+        self.host_id = host_id
+        self.size = size
+        self.mode = mode
+        self.max_turns = max_turns
+        self.entries: list[dict] = []
+        self.message: discord.Message | None = None
+        self.closed = False
+        self.started = False
+        self.view = RecruitView(self)
+
+    def team_members(self, team: int) -> list:
+        return [e for e in self.entries if e["team"] == team]
+
+    def full(self) -> bool:
+        return all(len(self.team_members(t)) >= self.size for t in (1, 2))
+
+    def embed(self) -> discord.Embed:
+        turns = f"{self.max_turns}ターン" if self.max_turns else "無制限"
+        e = discord.Embed(
+            title=f"⚔ 対戦募集 {self.size}v{self.size}",
+            description=(f"進行：{MODE_NAMES[self.mode]}　／　上限：{turns}\n"
+                         f"参加ボタンでパーティを選べます（{RECRUIT_TIMEOUT_SEC // 60}分で自動的に取り消されます）"),
+            color=COLOR,
+        )
+        for team in (1, 2):
+            lines = []
+            for en in self.team_members(team):
+                rec = self.storage.get(en["char_id"])[1]
+                lines.append(f"<@{en['user_id']}> のキャラ「{rec['name']}」")
+            lines += ["（空き）"] * (self.size - len(lines))
+            e.add_field(name=f"パーティ{team}", value="\n".join(lines), inline=True)
+        return e
+
+    async def refresh(self):
+        if self.message is not None:
+            await self.message.edit(embed=self.embed(), view=None if self.closed else self.view)
+
+    async def add_entry(self, user_id: int, cid: int, team: int):
+        self.entries.append({"user_id": user_id, "char_id": cid, "team": team})
+        IN_USE.add(cid)
+
+    async def request_join(self, i: discord.Interaction, team: int):
+        if self.closed:
+            return await _err(i, "この募集は終了しています")
+        if any(e["user_id"] == i.user.id for e in self.entries):
+            return await _err(i, "すでに参加しています（1人1パーティまで）")
+        if len(self.team_members(team)) >= self.size:
+            return await _err(i, "そのパーティは満員です")
+        chars = [(cid, rec) for cid, rec in self.storage.list_by_owner(i.user.id) if cid not in IN_USE]
+        if not chars:
+            return await _err(i, "使えるキャラがいません（未使用のキャラが必要です）")
+        pick = CharPick(chars, self._make_join(team))
+        await i.response.send_message("参加させるキャラを選んでください", view=pick, ephemeral=True)
+
+    def _make_join(self, team: int):
+        async def on_pick(i: discord.Interaction, cid: int):
+            if (self.closed or cid in IN_USE or len(self.team_members(team)) >= self.size
+                    or any(e["user_id"] == i.user.id for e in self.entries)):
+                return await i.response.edit_message(content="参加できませんでした（満員・使用中など）", view=None)
+            await self.add_entry(i.user.id, cid, team)
+            await i.response.edit_message(content="✅ 参加しました！", view=None)
+            await self.refresh()
+            if self.full():
+                asyncio.create_task(self.start())
+        return on_pick
+
+    async def _open_progress_channel(self):
+        """対戦専用の進行チャンネル（全員が閲覧可、書き込みはBotのみ）"""
+        guild = self.channel.guild
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(
+                view_channel=True, send_messages=False, read_message_history=True),
+            guild.me: discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, manage_channels=True, manage_messages=True),
+        }
+        try:
+            ch = await guild.create_text_channel(
+                f"対戦-{random.randint(1000, 9999)}", overwrites=overwrites,
+                category=self.channel.category, reason="対戦の進行チャンネル")
+            return ch, True
+        except discord.HTTPException:
+            await self.channel.send(text("channel_fallback"))
+            return self.channel, False
+
+    async def start(self):
+        if self.started:
+            return
+        self.started = True
+        self.closed = True
+        await self.refresh()
+
+        units = []
+        for team in (1, 2):
+            for en in self.team_members(team):
+                _, rec = self.storage.get(en["char_id"])
+                units.append(build_unit(en["char_id"], rec, en["user_id"], team))
+
+        progress, own = await self._open_progress_channel()
+        io = DiscordBattleIO(progress, self.mode, units)
+        battle = Battle(units, io, self.mode, self.max_turns)
+        io.battle = battle
+        result = None
+        try:
+            await io.say(text("battle_start", mode=MODE_NAMES[self.mode]))
+            result = await battle.run()
+        except Exception:
+            traceback.print_exc()
+            await progress.send("⚠ 対戦中にエラーが起きて中断しました（管理者に連絡してください）")
+        finally:
+            for en in self.entries:
+                IN_USE.discard(en["char_id"])
+
+        if result is not None:
+            await self.channel.send(embed=result_embed(result, units, progress))
+        await finish_channel(progress, self.host_id, own)
+
+    async def close(self, reason: str):
+        if self.started or self.closed:
+            return
+        self.closed = True
+        for en in self.entries:
+            IN_USE.discard(en["char_id"])
+        self.view.stop()
+        if self.message is not None:
+            await self.message.edit(content=f"❌ {reason}", embed=None, view=None)
+
+
+class RecruitView(discord.ui.View):
+    def __init__(self, recruit: Recruit):
+        super().__init__(timeout=RECRUIT_TIMEOUT_SEC)
+        self.r = recruit
+
+    async def on_timeout(self):
+        await self.r.close(f"募集の期限（{RECRUIT_TIMEOUT_SEC // 60}分）が過ぎたため取り消しました")
+
+    @discord.ui.button(label="パーティ1に参加", style=discord.ButtonStyle.primary)
+    async def join1(self, i, b):
+        await self.r.request_join(i, 1)
+
+    @discord.ui.button(label="パーティ2に参加", style=discord.ButtonStyle.primary)
+    async def join2(self, i, b):
+        await self.r.request_join(i, 2)
+
+    @discord.ui.button(label="取り消し", style=discord.ButtonStyle.danger)
+    async def cancel(self, i, b):
+        if i.user.id != self.r.host_id:
+            return await _err(i, "募集者のみ取り消せます")
+        await i.response.send_message("募集を取り消しました", ephemeral=True)
+        await self.r.close("募集者が取り消しました")
+
+
+# ---------- 対戦セットアップ（ephemeral） ----------
+class TurnModal(discord.ui.Modal, title="最大ターン数"):
+    value_input = discord.ui.TextInput(label="ターン数（1以上の整数）", placeholder="例: 15", max_length=3)
+
+    def __init__(self, setup: "BattleSetupView"):
+        super().__init__()
+        self.setup = setup
+
+    async def on_submit(self, i: discord.Interaction):
+        try:
+            n = int(self.value_input.value)
+        except ValueError:
+            return await _err(i, "整数で入力してください")
+        if n < 1:
+            return await _err(i, "1以上で入力してください")
+        self.setup.turns = n
+        await i.response.send_message(f"最大ターンを {n} に設定しました", ephemeral=True)
+
+
+class BattleSetupView(discord.ui.View):
+    def __init__(self, storage, user_id: int, chars: list, channel):
+        super().__init__(timeout=600)
+        self.storage = storage
+        self.user_id = user_id
+        self.channel = channel
+        self.char_id: int | None = None
+        self.size = 1
+        self.mode = "simultaneous"
+        self.turns = 0
+
+        self.char_sel = discord.ui.Select(
+            custom_id="char", placeholder="使うキャラを選択", row=0,
+            options=[discord.SelectOption(label=rec["name"][:100], value=str(cid)) for cid, rec in chars[:25]],
+        )
+        self.size_sel = discord.ui.Select(
+            custom_id="size", placeholder="人数", row=1,
+            options=[discord.SelectOption(label="1v1", value="1"),
+                     discord.SelectOption(label="2v2", value="2"),
+                     discord.SelectOption(label="3v3", value="3")],
+        )
+        self.mode_sel = discord.ui.Select(
+            custom_id="mode", placeholder="進行方式", row=2,
+            options=[discord.SelectOption(label=f"同時進行法（入力{SIMULTANEOUS_INPUT_SEC // 60}分{SIMULTANEOUS_INPUT_SEC % 60}秒）", value="simultaneous"),
+                     discord.SelectOption(label=f"交互進行法（1キャラ{ALTERNATING_INPUT_SEC}秒）", value="alternating")],
+        )
+        self.turn_sel = discord.ui.Select(
+            custom_id="turn", placeholder="最大ターン", row=3,
+            options=[discord.SelectOption(label="無制限", value="0"),
+                     discord.SelectOption(label="10ターン", value="10"),
+                     discord.SelectOption(label="20ターン", value="20"),
+                     discord.SelectOption(label="30ターン", value="30"),
+                     discord.SelectOption(label="カスタム（入力）", value="custom")],
+        )
+        for s in (self.char_sel, self.size_sel, self.mode_sel, self.turn_sel):
+            s.callback = self.on_select
+            self.add_item(s)
+        post = discord.ui.Button(label="募集する", style=discord.ButtonStyle.success, row=4)
+        post.callback = self.on_post
+        self.add_item(post)
+
+    def summary(self) -> str:
+        char = "未選択"
+        if self.char_id is not None:
+            char = self.storage.get(self.char_id)[1]["name"]
+        turns = f"{self.turns}ターン" if self.turns else "無制限"
+        return (f"キャラ：**{char}** ／ 人数：**{self.size}v{self.size}** ／ "
+                f"進行：**{MODE_NAMES[self.mode]}** ／ 上限：**{turns}**\n募集する場合は「募集する」を押してください")
+
+    async def on_select(self, i: discord.Interaction):
+        cid = i.data["custom_id"]
+        v = i.data["values"][0]
+        if cid == "char":
+            self.char_id = int(v)
+        elif cid == "size":
+            self.size = int(v)
+        elif cid == "mode":
+            self.mode = v
+        elif cid == "turn":
+            if v == "custom":
+                return await i.response.send_modal(TurnModal(self))
+            self.turns = int(v)
+        await i.response.edit_message(content=self.summary(), view=self)
+
+    async def on_post(self, i: discord.Interaction):
+        if self.char_id is None:
+            return await _err(i, "キャラを選んでください")
+        if self.char_id in IN_USE:
+            return await _err(i, "そのキャラは別の対戦で使用中です")
+        if self.channel is None:
+            return await _err(i, "募集チャンネルが設定されていません（RECRUIT_CHANNEL_ID を確認）")
+        recruit = Recruit(self.storage, self.channel, i.user.id, self.size, self.mode, self.turns or None)
+        await recruit.add_entry(i.user.id, self.char_id, 1)
+        recruit.message = await self.channel.send(embed=recruit.embed(), view=recruit.view)
+        await i.response.send_message("✅ 募集を投稿しました！", ephemeral=True)
+        self.stop()
+
+
+async def open_battle_setup(i: discord.Interaction, storage, channel):
+    chars = [(cid, rec) for cid, rec in storage.list_by_owner(i.user.id) if cid not in IN_USE]
+    if not chars:
+        return await _err(i, "使えるキャラがいません。先に「キャラ作成」でキャラを作ってください")
+    view = BattleSetupView(storage, i.user.id, chars, channel)
+    await i.response.send_message(content=view.summary(), view=view, ephemeral=True)
+
+
+# ---------- 行動の埋め込み（ターンごとに送り直す） ----------
+class LeaveConfirm(discord.ui.View):
+    def __init__(self, io: "DiscordBattleIO", unit: Unit):
+        super().__init__(timeout=60)
+        self.io = io
+        self.unit = unit
+
+    @discord.ui.button(label=M["btn_leave_yes"], style=discord.ButtonStyle.danger)
+    async def yes(self, i: discord.Interaction, b):
+        await self.io.leave(self.unit)
+        await i.response.edit_message(content="退場しました", view=None)
+        self.stop()
+
+    @discord.ui.button(label=M["btn_leave_no"], style=discord.ButtonStyle.secondary)
+    async def no(self, i: discord.Interaction, b):
+        await i.response.edit_message(content="やめました", view=None)
+        self.stop()
+
+
+class TurnPrompt(discord.ui.View):
+    """行動の埋め込みに付くボタン（行動を選ぶ・退出）"""
+
+    def __init__(self, io: "DiscordBattleIO", units: list, fut, timeout: float):
+        super().__init__(timeout=timeout)
+        self.io = io
+        self.units = units
+        self.fut = fut
+
+    @discord.ui.button(label=M["btn_act"], style=discord.ButtonStyle.primary)
+    async def act(self, i: discord.Interaction, b):
+        mine = [u for u in self.units if u.owner_id == i.user.id and u.alive]
+        if not mine:
+            return await _err(i, "あなたが操作するキャラではありません")
+        if self.fut is not None and self.fut.done():
+            return await _err(i, "この行動は受付を終了しています")
+        menu = OwnerMenu(self.io, mine, self.fut)
+        await i.response.send_message(content=menu.summary(), view=menu, ephemeral=True)
+
+    @discord.ui.button(label=M["btn_leave"], style=discord.ButtonStyle.danger)
+    async def leave(self, i: discord.Interaction, b):
+        mine = [u for u in self.io.units if u.owner_id == i.user.id and not u.left]
+        if not mine:
+            return await _err(i, "この試合の参加者ではありません")
+        if self.io.battle is None or self.io.battle.ended():
+            return await _err(i, "試合は終了しています")
+        await i.response.send_message(M["leave_confirm"], view=LeaveConfirm(self.io, mine[0]), ephemeral=True)
+
+
+class OwnerMenu(discord.ui.View):
+    def __init__(self, io: "DiscordBattleIO", units: list, fut):
+        super().__init__(timeout=300)
+        self.io = io
+        self.units = units
+        self.fut = fut
+        self.idx = 0
+        self.skill = None
+        self.target = None
+        self.charge = False
+        self.render()
+
+    @property
+    def unit(self) -> Unit:
+        return self.units[self.idx]
+
+    def summary(self) -> str:
+        return f"行動を選択中：**{self.unit.name}**（{self.idx + 1}/{len(self.units)}）"
+
+    def render(self):
+        self.clear_items()
+        u = self.unit
+        opts = [discord.SelectOption(label="行動しない", value="__none__", default=self.skill is None)]
+        for s in u.skills:
+            if u.can_use(s):
+                opts.append(discord.SelectOption(
+                    label=s.name, description=s.describe()[:100], value=s.name,
+                    default=(self.skill is not None and self.skill.name == s.name)))
+        sel = discord.ui.Select(custom_id="skill", placeholder=f"{u.name}：技を選択", options=opts[:25], row=0)
+        sel.callback = self.on_select
+        self.add_item(sel)
+
+        if self.skill is not None and "charge" in self.skill.flags and not u.charged:
+            ch = discord.ui.Select(
+                custom_id="charge", placeholder="通常攻撃 / 助走をつける", row=1,
+                options=[discord.SelectOption(label="通常攻撃", value="0", default=not self.charge),
+                         discord.SelectOption(label="助走をつける（このターンは攻撃しない）", value="1",
+                                              default=self.charge)])
+            ch.callback = self.on_select
+            self.add_item(ch)
+
+        if self.skill is not None and self.skill.scope in ("enemy_one", "ally_one"):
+            pool = self._enemies() if self.skill.scope == "enemy_one" else self._allies()
+            tg_opts = [discord.SelectOption(label=x.name, description=f"HP {x.hp}/{x.hp_max}", value=x.key,
+                                            default=(self.target is x)) for x in pool[:25]]
+            if not tg_opts:
+                tg_opts = [discord.SelectOption(label="対象がいません", value="__none__")]
+            tg = discord.ui.Select(custom_id="target", placeholder="対象を選択", options=tg_opts, row=2)
+            tg.callback = self.on_select
+            self.add_item(tg)
+
+        btn = discord.ui.Button(label="この行動で確定", style=discord.ButtonStyle.success, row=3)
+        btn.callback = self.on_confirm
+        self.add_item(btn)
+
+    def _enemies(self) -> list:
+        return [x for x in self.io.units if x.team != self.unit.team and x.alive]
+
+    def _allies(self) -> list:
+        return [x for x in self.io.units if x.team == self.unit.team and x.alive]
+
+    async def on_select(self, i: discord.Interaction):
+        cid = i.data["custom_id"]
+        v = i.data["values"][0]
+        if cid == "skill":
+            self.skill = None if v == "__none__" else SKILLS[v]
+            self.target = None
+            self.charge = False
+        elif cid == "charge":
+            self.charge = v == "1"
+        elif cid == "target":
+            self.target = next((x for x in self.io.units if x.key == v), None)
+        self.render()
+        await i.response.edit_message(content=self.summary(), view=self)
+
+    async def on_confirm(self, i: discord.Interaction):
+        if self.skill is None:
+            action = Action(skill=None)
+        else:
+            if self.skill.scope in ("enemy_one", "ally_one") and self.target is None:
+                return await _err(i, "対象を選んでください")
+            action = Action(skill=self.skill, target=self.target, charge=self.charge)
+        self.io.submit(self.fut, self.unit, action)
+        self.idx += 1
+        if self.idx >= len(self.units):
+            self.stop()
+            return await i.response.edit_message(content="✅ 行動を確定しました", view=None)
+        self.skill = None
+        self.target = None
+        self.charge = False
+        self.render()
+        await i.response.edit_message(content=self.summary(), view=self)
+
+
+# ---------- 対戦中の入出力 ----------
+class DiscordBattleIO:
+    def __init__(self, channel, mode: str, units: list):
+        self.channel = channel
+        self.mode = mode
+        self.units = units
+        self.battle: Battle | None = None
+        self.pending: dict = {}
+        self.expected: set = set()
+        self.event: asyncio.Event | None = None
+        self.current = None           # (unit, future)：交互進行法で入力待ちのキャラ
+
+    async def say(self, body: str):
+        for start in range(0, len(body), 1900):
+            await self.channel.send(body[start:start + 1900])
+
+    def _prev_text(self) -> str:
+        prev = self.battle.prev_summary if self.battle else []
+        return "\n".join(f"・{line}" for line in prev) or "（なし）"
+
+    def _status_text(self) -> str:
+        lines = []
+        for u in self.units:
+            if u.left:
+                lines.append(f"{u.name}：退場")
+                continue
+            tags = u.status_tags()
+            tag = f"（{'・'.join(tags)}）" if tags else ""
+            lines.append(f"{u.name} {u.hp}/{u.hp_max}{tag}")
+        return "\n".join(lines)
+
+    def _embed(self, turn: int, suffix: str = "") -> discord.Embed:
+        e = discord.Embed(title=text("prompt_title", turn=turn, mode=MODE_NAMES[self.mode]) + suffix,
+                          color=COLOR)
+        e.add_field(name=M["prompt_prev_title"], value=self._prev_text(), inline=False)
+        e.add_field(name=M["prompt_status_title"], value=self._status_text(), inline=False)
+        return e
+
+    @staticmethod
+    def _done(embed: discord.Embed) -> discord.Embed:
+        embed.title = f"{embed.title or ''}　{M['prompt_done']}"
+        embed.color = 0x95A5A6
+        return embed
+
+    async def leave(self, unit: Unit):
+        if self.battle is None or unit.left:
+            return
+        self.expected.discard(unit.key)
+        self.pending.pop(unit.key, None)
+        if self.current is not None and self.current[0] is unit and not self.current[1].done():
+            self.current[1].set_result(None)
+        await self.battle.leave(unit)
+        if self.event is not None and self.expected <= set(self.pending):
+            self.event.set()
+
+    def submit(self, fut, unit: Unit, action):
+        if fut is not None:
+            if not fut.done():
+                fut.set_result(action)
+            return
+        self.pending[unit.key] = action
+        if self.event is not None and self.expected <= set(self.pending):
+            self.event.set()
+
+    async def begin_round(self, actors: list, turn: int):
+        if self.mode != "simultaneous" or not actors:
+            return None
+        self.pending = {}
+        self.expected = {u.key for u in actors}
+        self.event = asyncio.Event()
+        view = TurnPrompt(self, actors, None, SIMULTANEOUS_INPUT_SEC + 10)
+        embed = self._embed(turn)
+        msg = await self.channel.send(content=f"全員の行動を選んでください（{SIMULTANEOUS_INPUT_SEC // 60}分"
+                                              f"{SIMULTANEOUS_INPUT_SEC % 60}秒。全員確定で即処理）",
+                                      embed=embed, view=view)
+        try:
+            await asyncio.wait_for(self.event.wait(), SIMULTANEOUS_INPUT_SEC)
+        except asyncio.TimeoutError:
+            pass
+        view.stop()
+        self.event = None
+        await msg.edit(content=None, embed=self._done(embed), view=None)
+        return dict(self.pending)
+
+    async def choose(self, unit: Unit, extra: bool):
+        fut = asyncio.get_running_loop().create_future()
+        self.current = (unit, fut)
+        view = TurnPrompt(self, [unit], fut, ALTERNATING_INPUT_SEC + 10)
+        label = "追加行動" if extra else "行動"
+        turn = self.battle.turn if self.battle else 0
+        embed = self._embed(turn, f"（{unit.name} の{label}）")
+        msg = await self.channel.send(content=f"**{unit.name}** の{label}を選んでください（{ALTERNATING_INPUT_SEC}秒）",
+                                      embed=embed, view=view)
+        try:
+            result = await asyncio.wait_for(fut, ALTERNATING_INPUT_SEC)
+        except asyncio.TimeoutError:
+            result = None
+        finally:
+            view.stop()
+            self.current = None
+        await msg.edit(content=None, embed=self._done(embed), view=None)
+        return result
+
+
+def result_embed(result: dict, units: list, progress) -> discord.Embed:
+    names = {1: "パーティ1", 2: "パーティ2"}
+    if result["winner"]:
+        head = text("result_win", team=names[result["winner"]], reason=result["reason"])
+    else:
+        head = text("result_draw", reason=result["reason"])
+    e = discord.Embed(title="対戦結果", description=f"{head}\n{result['turns']}ターン"
+                                                    f"　／　進行：{progress.mention}", color=COLOR)
+    lines = [f"{u.name}（{names[u.team]}）" + ("退場" if u.left else f"HP {u.hp}/{u.hp_max}") for u in units]
+    e.add_field(name="最終状態", value="\n".join(lines)[:1024] or "-", inline=False)
+    return e

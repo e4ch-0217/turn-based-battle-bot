@@ -1,0 +1,434 @@
+"""戦闘ロジック（Discordに依存しない）。文言は messages.py、数値は config.py。"""
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass, field
+from typing import Optional, Protocol
+
+from config import (
+    BURN_DAMAGE, CRIT_MULT, KNIFE_SLASH_CHANCE, PARALYSIS_CHANCE,
+    PARALYSIS_TURNS, SHOOT_CRIT_MULT, STOP_CHANCE,
+)
+from game.data import POWER_SINGLE
+from messages import text
+
+TACKLE_CHARGED_POWER = POWER_SINGLE["大"]
+
+
+def attack_mult(value: int) -> float:
+    return 1 + (value - 10) * 0.08
+
+
+def defense_mult(value: int) -> float:
+    return 20 / (10 + value)
+
+
+@dataclass
+class Action:
+    skill: object                 # None の場合は「行動しない」
+    target: Optional["Unit"] = None
+    charge: bool = False
+
+
+@dataclass
+class Unit:
+    key: str
+    owner_id: int
+    name: str
+    team: int
+    stats: dict
+    good: str
+    bad: str
+    weak: str
+    resist: str
+    skills: list
+    hp: int = 0
+    hp_max: int = 0
+    uses: dict = field(default_factory=dict)
+    burn: int = 0
+    sleep: bool = False
+    paralysis: int = 0
+    stun: int = 0
+    slash: bool = False
+    tekkeki: bool = False
+    threat: int = 0
+    charged: bool = False
+    sheathe: bool = False
+    pending_extra: bool = False
+    left: bool = False            # 退場済み（以後は敵の対象にもならず、行動もしない）
+
+    def __post_init__(self):
+        self.hp_max = self.stats["HP"] * 5
+        self.hp = self.hp_max
+        self.uses = {s.name: s.uses for s in self.skills}
+
+    @property
+    def alive(self) -> bool:
+        return self.hp > 0 and not self.left
+
+    def statused(self) -> bool:
+        return bool(self.burn or self.sleep or self.paralysis or self.stun or self.slash)
+
+    def status_tags(self) -> list[str]:
+        tags = []
+        if self.burn:
+            tags.append(f"火傷{self.burn}")
+        if self.sleep:
+            tags.append("睡眠")
+        if self.paralysis:
+            tags.append(f"麻痺{self.paralysis}")
+        if self.stun:
+            tags.append("硬直")
+        if self.slash:
+            tags.append("裂傷")
+        if self.tekkeki:
+            tags.append("鉄壁")
+        if self.threat:
+            tags.append(f"脅威{self.threat}")
+        return tags
+
+    def can_use(self, skill) -> bool:
+        if skill.name not in self.uses:
+            return False
+        left = self.uses[skill.name]
+        if left is not None and left <= 0:
+            return False
+        if "charge" in skill.flags and self.statused():
+            return False          # 状態異常時の飛び蹴りは使用不可
+        return True
+
+    def can_act_now(self) -> bool:
+        return self.alive and not self.sleep and self.stun == 0
+
+
+class BattleIO(Protocol):
+    battle: object
+
+    async def begin_round(self, actors: list, turn: int) -> Optional[dict]: ...
+    async def choose(self, unit: Unit, extra: bool) -> Optional[Action]: ...
+    async def say(self, text: str) -> None: ...
+
+
+class Battle:
+    def __init__(self, units: list, io: BattleIO, mode: str, max_turns: Optional[int] = None):
+        self.units = units
+        self.io = io
+        self.mode = mode                  # "simultaneous" / "alternating"
+        self.max_turns = max_turns
+        self.turn = 0
+        self.logs: list[str] = []
+        self.round_summary: list[str] = []   # 今ラウンドの行動の要約
+        self.prev_summary: list[str] = []    # 前ラウンドの要約（行動の埋め込みに表示）
+        self.end_reason: Optional[str] = None
+
+    # ---------- ログ ----------
+    def log(self, key: str, skill: Optional[str] = None, **values):
+        self.logs.append(text(key, skill=skill, **values))
+
+    def summarize(self, line: str):
+        self.round_summary.append(line)
+
+    async def flush(self):
+        if self.logs:
+            await self.io.say("\n".join(self.logs))
+            self.logs.clear()
+
+    # ---------- 状態 ----------
+    def alive_teams(self) -> set:
+        return {u.team for u in self.units if u.alive}
+
+    def ended(self) -> bool:
+        return len(self.alive_teams()) <= 1
+
+    async def leave(self, unit: Unit):
+        """退場。以後は対象にもならず、行動もしない。"""
+        if unit.left:
+            return
+        unit.left = True
+        self.log("leave_done", user=unit.name)
+        self.summarize(f"{unit.name}：退場")
+        if self.ended() and self.end_reason is None:
+            self.end_reason = "退場により決着"
+        await self.flush()
+
+    # ---------- 進行 ----------
+    async def run(self) -> dict:
+        while not self.ended():
+            if self.max_turns and self.turn >= self.max_turns:
+                break
+            self.turn += 1
+            self.log("round_header", turn=self.turn)
+
+            for u in [x for x in self.units if x.alive and x.burn]:
+                dmg = BURN_DAMAGE * u.burn
+                self._raw_damage(u, dmg)
+                self.log("burn_tick", user=u.name, damage=dmg, hp=u.hp)
+                self.summarize(f"{u.name}：火傷 {dmg}")
+            await self.flush()
+            if self.ended():
+                break
+
+            actors = [u for u in self.units if u.can_act_now()]
+            preset = await self.io.begin_round(actors, self.turn)   # 同時進行法のみ事前入力
+
+            order = sorted([u for u in self.units if u.alive], key=lambda u: self._order_key(u, preset))
+            for u in order:
+                if self.ended():
+                    break
+                if u.alive:
+                    await self._take_turn(u, preset)
+
+            for u in self.units:          # 麻痺はラウンドごとに減少
+                if u.paralysis:
+                    u.paralysis -= 1
+
+            self.prev_summary = self.round_summary
+            self.round_summary = []
+        await self.flush()
+        return self._result()
+
+    def _order_key(self, u: Unit, preset: Optional[dict]):
+        a = preset.get(u.key) if preset else None
+        first = 0 if (a is not None and a.skill is not None and "first" in a.skill.flags) else 1
+        return (first, -u.stats["AGI"], -u.stats["LUK"], random.random())
+
+    async def _take_turn(self, u: Unit, preset: Optional[dict]):
+        if u.sleep:
+            self.log("skip_sleep", user=u.name)
+            self.summarize(f"{u.name}：眠っていて動けず")
+            await self.flush()
+            return
+        if u.stun:
+            u.stun = 0
+            self.log("skip_stun", user=u.name)
+            self.summarize(f"{u.name}：硬直で動けず")
+            await self.flush()
+            return
+        if u.paralysis and random.random() < PARALYSIS_CHANCE:
+            self.log("skip_paralysis", user=u.name)
+            self.summarize(f"{u.name}：麻痺で動けず")
+            await self.flush()
+            return
+
+        action = preset.get(u.key) if preset is not None else await self.io.choose(u, False)
+        if not u.alive:
+            return
+        if action is None:
+            self.log("no_input", user=u.name)
+            self.summarize(f"{u.name}：未入力（不発）")
+            await self.flush()
+            return
+
+        while True:
+            self._act(u, action)
+            await self.flush()
+            extra = u.pending_extra
+            u.pending_extra = False
+            if not extra or self.ended() or not u.alive:
+                break
+            self.log("extra_action", user=u.name)
+            await self.flush()
+            action = await self.io.choose(u, True)
+            if action is None or not u.alive:
+                break
+
+    def _act(self, u: Unit, action: Action):
+        if action.skill is None:
+            self.summarize(f"{u.name}：行動しない")
+            return
+        self._resolve(u, action)
+
+    # ---------- 行動 ----------
+    def _resolve(self, u: Unit, action: Action):
+        s = action.skill
+        if s.name not in u.uses:
+            return
+        if not u.can_use(s):
+            self.log("cannot_use", skill=s.name, user=u.name)
+            self.summarize(f"{u.name}：{s.name}（使えない）")
+            return
+
+        if "charge" in s.flags and action.charge:      # 飛び蹴りの助走
+            if u.charged:
+                return
+            self._consume(u, s)
+            u.charged = True
+            self.log("charge", user=u.name)
+            self.summarize(f"{u.name}：助走")
+            return
+
+        if s.scope in ("enemy_one", "ally_one") and (action.target is None or not action.target.alive):
+            self.log("miss_target", skill=s.name, user=u.name)
+            self.summarize(f"{u.name}：{s.name}（不発）")
+            return
+
+        targets = self._targets(u, s, action.target)
+        self._consume(u, s)
+        self.log("use", skill=s.name, user=u.name)
+        total = 0
+
+        if s.name == "納刀":
+            u.sheathe = True
+            self.log("sheathe_gain", user=u.name)
+        elif s.name == "浄化":
+            for t in targets:
+                self._cleanse(t)
+                self.log("cleanse", target=t.name)
+        elif s.name == "守護":
+            u.tekkeki = True
+            self.log("tekkeki_gain", user=u.name)
+        elif s.name == "夢魔":
+            for t in targets:
+                t.sleep = True
+                self.log("apply_sleep", target=t.name)
+        elif "knife" in s.flags:
+            for t in targets:
+                if random.random() < KNIFE_SLASH_CHANCE:
+                    t.slash = True
+                    self.log("apply_slash", target=t.name)
+                else:
+                    self.log("slash_failed")
+        else:
+            for _ in range(s.hits):
+                for t in targets:
+                    if not t.alive:
+                        continue
+                    dealt = self._strike(u, t, s)
+                    total += dealt
+                    if dealt > 0 and "stop_chance" in s.flags and random.random() < STOP_CHANCE:
+                        t.stun = 1
+                        self.log("stop_hit", target=t.name)
+
+        names = "・".join(t.name for t in targets) if targets else ""
+        line = f"{u.name}：{s.name}"
+        if names and s.power:
+            line += f" → {names} {total}"
+        self.summarize(line)
+
+    def _targets(self, u: Unit, s, target: Optional[Unit]) -> list:
+        if s.scope == "self":
+            return [u]
+        if s.scope == "enemy_all":
+            return [e for e in self.units if e.team != u.team and e.alive]
+        if s.scope in ("enemy_one", "ally_one"):
+            return [target]
+        return []
+
+    def _consume(self, u: Unit, s):
+        if u.uses[s.name] is not None:
+            u.uses[s.name] -= 1
+
+    def _crit_chance(self, u: Unit, s) -> float:
+        dex = u.stats["DEX"] + (50 if "dash50" in s.flags else 0)
+        rate = dex / 2                       # DEX ÷ 2（%）
+        if s.element == "射撃":
+            rate *= 2 ** u.threat            # 脅威の命中率：射撃のクリティカル率が2倍ずつ
+        return min(100.0, rate) / 100
+
+    def _strike(self, u: Unit, t: Unit, s) -> int:
+        phys = s.kind == "phys"
+        base = TACKLE_CHARGED_POWER if ("charge" in s.flags and u.charged) else s.power
+        if "half" in s.flags:
+            base = math.ceil(base / 2)
+
+        atk = attack_mult(u.stats["STR" if phys else "MAT"])
+        dfn = defense_mult(t.stats["VIT" if phys else "MDF"])
+        el_a = 1.15 if s.element == u.good else (0.9 if s.element == u.bad else 1.0)
+        el_d = 1.3 if s.element == t.weak else (0.8 if s.element == t.resist else 1.0)
+
+        crit = random.random() < self._crit_chance(u, s)
+        mult = 1.0
+        if crit and phys:
+            mult *= CRIT_MULT
+        if crit and s.element == "射撃":
+            mult *= SHOOT_CRIT_MULT
+        if s.element == "斬撃":
+            if t.slash:
+                mult *= 1.5
+            if u.sheathe:
+                mult *= 1.5
+                u.sheathe = False
+
+        dmg = max(1, round(base * atk * dfn * el_a * el_d * mult))
+        if crit:
+            self.log("crit", skill=s.name, user=u.name)
+        dealt = self._hit(t, dmg)
+        if dealt:
+            self.log("hit", target=t.name, damage=dealt, hp=t.hp)
+        if crit:
+            self._crit_effect(u, t, s)
+        return dealt
+
+    def _hit(self, t: Unit, dmg: int) -> int:
+        if t.tekkeki and t.hp - dmg <= 0:
+            t.tekkeki = False
+            self.log("tekkeki", target=t.name)
+            return 0
+        dealt = min(dmg, t.hp)
+        t.hp -= dealt
+        t.sleep = False
+        return dealt
+
+    def _raw_damage(self, t: Unit, dmg: int):
+        t.hp = max(0, t.hp - dmg)
+        t.sleep = False
+
+    def _cleanse(self, t: Unit):
+        t.burn = 0
+        t.sleep = False
+        t.paralysis = 0
+        t.stun = 0
+        t.slash = False
+
+    def _crit_effect(self, u: Unit, t: Unit, s):
+        """属性ごとのクリティカル時効果（仕様書 v2.3）"""
+        el = s.element
+        if el == "火":
+            t.burn += 1
+            self.log("apply_burn", target=t.name)
+        elif el == "水":
+            for a in self.units:
+                if a.team == u.team and a.alive:
+                    self._cleanse(a)
+            self.log("cleanse_all")
+        elif el == "木":
+            enemies = [e for e in self.units if e.team != u.team and e.alive]
+            if enemies:
+                v = random.choice(enemies)   # 対象の選択は未実装（ランダム）
+                v.sleep = True
+                self.log("apply_sleep", target=v.name)
+        elif el == "風":
+            u.pending_extra = True
+            self.log("extra_gain", user=u.name)
+        elif el == "土":
+            u.tekkeki = True
+            self.log("tekkeki_gain", user=u.name)
+        elif el == "雷":
+            t.paralysis += PARALYSIS_TURNS
+            self.log("apply_paralysis", target=t.name)
+        elif el == "打撃":
+            t.stun = 1
+            self.log("apply_stun", target=t.name)
+        elif el == "斬撃":
+            t.slash = True
+            self.log("apply_slash", target=t.name)
+        elif el == "射撃":
+            u.threat += 1
+            self.log("threat_gain", user=u.name, stack=u.threat)
+
+    # ---------- 結果 ----------
+    def _result(self) -> dict:
+        teams = self.alive_teams()
+        if len(teams) == 1:
+            return {"winner": teams.pop(), "reason": self.end_reason or "全滅", "turns": self.turn}
+        if not teams:
+            return {"winner": None, "reason": self.end_reason or "相打ち", "turns": self.turn}
+
+        def score(team: int):
+            alive = [u for u in self.units if u.team == team and u.alive]
+            return (len(alive), sum(u.hp for u in alive))
+
+        a, b = score(1), score(2)
+        winner = 1 if a > b else (2 if b > a else None)
+        return {"winner": winner, "reason": "上限ターン（生存人数 → HP合計）", "turns": self.turn}
