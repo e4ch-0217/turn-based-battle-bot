@@ -6,7 +6,7 @@ from discord import app_commands
 from dotenv import load_dotenv
 
 from game.storage import Storage
-from ui_battle import IN_USE, open_battle_setup
+from ui_battle import IN_USE, CharPick, open_battle_setup
 from ui_create import start_create, start_edit
 
 load_dotenv()
@@ -84,25 +84,22 @@ async def setup_panels(i: discord.Interaction):
     )
 
 
-async def char_autocomplete(i: discord.Interaction, current: str):
-    rows = i.client.storage.list_by_owner(i.user.id)
-    return [
-        app_commands.Choice(name=rec["name"][:100], value=str(cid))
-        for cid, rec in rows if current.lower() in rec["name"].lower()
-    ][:25]
+@bot.tree.command(name="スキル編集", description="自分のキャラのスキルを編集します")
+async def edit_skills(i: discord.Interaction):
+    storage = i.client.storage
+    chars = [(cid, rec) for cid, rec in storage.list_by_owner(i.user.id) if cid not in IN_USE]
+    if not chars:
+        return await i.response.send_message(
+            "編集できるキャラがいません（作成していない、または対戦中・募集中のキャラです）", ephemeral=True)
 
+    async def on_pick(pick_i: discord.Interaction, cid: int):
+        # 選ばれたあとにも、持ち主と使用状況を確かめる
+        rec = storage.get_owned(cid, pick_i.user.id)
+        if rec is None or cid in IN_USE:
+            return await pick_i.response.edit_message(content="そのキャラは編集できません", view=None)
+        await start_edit(pick_i, storage, cid, rec)
 
-@bot.tree.command(name="スキル編集", description="作成済みキャラのスキルを編集します")
-@app_commands.describe(キャラ="編集するキャラ")
-@app_commands.autocomplete(キャラ=char_autocomplete)
-async def edit_skills(i: discord.Interaction, キャラ: str):
-    cid = int(キャラ)
-    found = i.client.storage.get(cid)
-    if found is None or found[0] != i.user.id:
-        return await i.response.send_message("そのキャラは見つからないか、あなたのキャラではありません", ephemeral=True)
-    if cid in IN_USE:
-        return await i.response.send_message("対戦中・募集中のキャラは編集できません", ephemeral=True)
-    await start_edit(i, i.client.storage, cid, found[1])
+    await i.response.send_message("編集するキャラを選んでください", view=CharPick(chars, on_pick), ephemeral=True)
 
 
 if __name__ == "__main__":

@@ -353,6 +353,8 @@ class ConfirmView(discord.ui.View):
     async def save(self, i, b):
         data = self.s.d.to_record()
         if self.s.edit_id:
+            if self.s.storage.get_owned(self.s.edit_id, self.s.user_id) is None:
+                return await i.response.edit_message(content="このキャラは保存できません（持ち主が違います）", embed=None, view=None)
             self.s.storage.update(self.s.edit_id, data)
             msg = "✅ スキルを更新しました"
         else:

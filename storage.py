@@ -38,6 +38,13 @@ class Storage:
             return None
         return row[0], json.loads(row[1])
 
+    def get_owned(self, cid: int, owner_id: int):
+        """持ち主が一致するときだけデータを返す。違えば None"""
+        found = self.get(cid)
+        if found is None or found[0] != owner_id:
+            return None
+        return found[1]
+
     def list_by_owner(self, owner_id: int) -> list:
         rows = self.conn.execute(
             "SELECT id, data FROM characters WHERE owner_id = ? ORDER BY id", (owner_id,)
