@@ -263,6 +263,7 @@ class TurnModal(discord.ui.Modal, title="最大ターン数"):
         if n < 1:
             return await _err(i, "1以上で入力してください")
         self.setup.turns = n
+        self.setup._refresh()
         await i.response.send_message(f"最大ターンを {n} に設定しました", ephemeral=True)
 
 
@@ -303,9 +304,26 @@ class BattleSetupView(discord.ui.View):
         for s in (self.char_sel, self.size_sel, self.mode_sel, self.turn_sel):
             s.callback = self.on_select
             self.add_item(s)
+        self._refresh()
         post = discord.ui.Button(label="募集する", style=discord.ButtonStyle.success, row=4)
         post.callback = self.on_post
         self.add_item(post)
+
+    def _refresh(self):
+        """選択メニューの表示を、今の選択に合わせる（選んだ内容が見えるように）"""
+        char_name = self.storage.get(self.char_id)[1]["name"] if self.char_id is not None else None
+        self.char_sel.placeholder = f"キャラ：{char_name}" if char_name else "使うキャラを選択"
+        self.size_sel.placeholder = f"人数：{self.size}v{self.size}"
+        self.mode_sel.placeholder = f"進行：{MODE_NAMES[self.mode]}"
+        self.turn_sel.placeholder = f"最大ターン：{self.turns}ターン" if self.turns else "最大ターン：無制限"
+        for opt in self.char_sel.options:
+            opt.default = opt.value == str(self.char_id)
+        for opt in self.size_sel.options:
+            opt.default = opt.value == str(self.size)
+        for opt in self.mode_sel.options:
+            opt.default = opt.value == self.mode
+        for opt in self.turn_sel.options:
+            opt.default = opt.value == str(self.turns)
 
     def summary(self) -> str:
         char = "未選択"
@@ -328,6 +346,7 @@ class BattleSetupView(discord.ui.View):
             if v == "custom":
                 return await i.response.send_modal(TurnModal(self))
             self.turns = int(v)
+        self._refresh()
         await i.response.edit_message(content=self.summary(), view=self)
 
     async def on_post(self, i: discord.Interaction):
@@ -400,6 +419,32 @@ class TurnPrompt(discord.ui.View):
         if self.io.battle is None or self.io.battle.ended():
             return await _err(i, "試合は終了しています")
         await i.response.send_message(M["leave_confirm"], view=LeaveConfirm(self.io, mine[0]), ephemeral=True)
+
+
+class PickTargetView(discord.ui.View):
+    """夢魔の対象を、発動したプレイヤーだけが選べる"""
+
+    def __init__(self, enemies: list, owner_id: int, fut):
+        super().__init__(timeout=ALTERNATING_INPUT_SEC + 5)
+        self.owner_id = owner_id
+        self.fut = fut
+        sel = discord.ui.Select(
+            placeholder="夢魔の対象を選んでください",
+            options=[discord.SelectOption(label=e.name, description=f"HP {e.hp}/{e.hp_max}", value=e.key)
+                     for e in enemies[:25]],
+        )
+        sel.callback = self.on_pick
+        self.enemies = {e.key: e for e in enemies}
+        self.add_item(sel)
+
+    async def on_pick(self, i: discord.Interaction):
+        if i.user.id != self.owner_id:
+            return await _err(i, "この選択はあなたの番ではありません")
+        target = self.enemies.get(i.data["values"][0])
+        if not self.fut.done():
+            self.fut.set_result(target)
+        await i.response.edit_message(content=f"対象：{target.name}", view=None)
+        self.stop()
 
 
 class OwnerMenu(discord.ui.View):
@@ -511,6 +556,19 @@ class DiscordBattleIO:
     async def say(self, body: str):
         for start in range(0, len(body), 1900):
             await self.channel.send(body[start:start + 1900])
+
+    async def pick_target(self, unit: Unit, enemies: list):
+        fut = asyncio.get_running_loop().create_future()
+        view = PickTargetView(enemies, unit.owner_id, fut)
+        await self.channel.send(
+            f"<@{unit.owner_id}> {unit.name} の「夢魔」の対象を選んでください（{ALTERNATING_INPUT_SEC}秒）",
+            view=view)
+        try:
+            return await asyncio.wait_for(fut, ALTERNATING_INPUT_SEC)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            view.stop()
 
     def _prev_text(self) -> str:
         prev = self.battle.prev_summary if self.battle else []

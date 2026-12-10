@@ -53,6 +53,9 @@ class AutoIO:
     async def say(self, text):
         pass
 
+    async def pick_target(self, unit, enemies):
+        return random.choice(enemies)
+
 
 async def run_once(seed: int, mode: str) -> dict:
     random.seed(seed)

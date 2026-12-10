@@ -24,7 +24,7 @@ STAT_LABELS = {
 STAT_INIT = {k: 10 for k in STAT_KEYS}
 STAT_INIT["HP"] = 24            # HPステータス初期値 → 実数値120（HP = ステータス × 5）
 STAT_BONUS_MAX = 10             # 初期値から+10まで
-POINT_POOL = 20                 # 振り分け合計ポイント
+POINT_POOL = 30                 # 振り分け合計ポイント
 MAX_SKILLS = 5                  # スキル構成の上限数
 
 # ---------- 段階・数値 ----------
@@ -53,7 +53,7 @@ MAGIC_NAMES = {
            ["プチサンダー", "サンダー", "ミドサンダー", "ダイサンダー"]),
 }
 
-SCOPE_TEXT = {"enemy_one": "単体", "enemy_all": "全体", "ally_one": "味方単体", "self": "自分", "none": ""}
+SCOPE_TEXT = {"enemy_one": "単体", "enemy_all": "全体", "ally_one": "味方単体", "ally_all": "味方全体", "self": "自分", "none": ""}
 
 
 @dataclass(frozen=True)
@@ -108,11 +108,11 @@ def _build_skills() -> dict:
     add(Skill("隠しナイフ", "phys", "斬撃", "", "enemy_one", 0, None, 0, flags=F({"knife"})))
     add(Skill("パワースラッシュ", "phys", "斬撃", "中", "enemy_one", 2, 5, POWER_SINGLE["中"]))
     add(Skill("フルパワースラッシュ", "phys", "斬撃", "大", "enemy_one", 4, 1, POWER_SINGLE["大"],
-              flags=F({"first", "stop_chance"})))
+              flags=F({"stop_chance"})))
     add(Skill("納刀", "phys", "斬撃", "", "self", 2, 2, 0, flags=F({"sheathe"})))
 
     # 特殊魔法（祝福・呪怨）
-    add(Skill("浄化", "special", "祝福", "", "ally_one", 3, 3))
+    add(Skill("浄化", "special", "祝福", "", "ally_all", 3, 2))
     add(Skill("守護", "special", "祝福", "", "self", 4, 3))
     add(Skill("夢魔", "special", "呪怨", "", "enemy_one", 3, 2))
     return out

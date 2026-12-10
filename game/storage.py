@@ -106,3 +106,9 @@ class Storage:
             (guild_id, user_id, channel_id),
         )
         self.conn.commit()
+
+    def delete_owned(self, cid: int, owner_id: int) -> bool:
+        """持ち主が一致するときだけ削除する。消えたら True"""
+        cur = self.conn.execute("DELETE FROM characters WHERE id = ? AND owner_id = ?", (cid, owner_id))
+        self.conn.commit()
+        return cur.rowcount > 0

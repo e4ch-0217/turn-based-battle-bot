@@ -109,6 +109,7 @@ class BattleIO(Protocol):
     async def begin_round(self, actors: list, turn: int) -> Optional[dict]: ...
     async def choose(self, unit: Unit, extra: bool) -> Optional[Action]: ...
     async def say(self, text: str) -> None: ...
+    async def pick_target(self, unit: Unit, enemies: list) -> Optional[Unit]: ...
 
 
 class Battle:
@@ -122,6 +123,7 @@ class Battle:
         self.round_summary: list[str] = []   # 今ラウンドの行動の要約
         self.prev_summary: list[str] = []    # 前ラウンドの要約（行動の埋め込みに表示）
         self.end_reason: Optional[str] = None
+        self.pending_sleep: list = []        # 木のクリティカル：夢魔の発動待ち（発動した人）
 
     # ---------- ログ ----------
     def log(self, key: str, skill: Optional[str] = None, **values):
@@ -226,6 +228,7 @@ class Battle:
         while True:
             self._act(u, action)
             await self.flush()
+            await self._process_pending()
             extra = u.pending_extra
             u.pending_extra = False
             if not extra or self.ended() or not u.alive:
@@ -235,6 +238,21 @@ class Battle:
             action = await self.io.choose(u, True)
             if action is None or not u.alive:
                 break
+
+    async def _process_pending(self):
+        """クリティカルで発動する夢魔：発動したプレイヤーが、相手1人を選ぶ"""
+        while self.pending_sleep:
+            who = self.pending_sleep.pop(0)
+            enemies = [e for e in self.units if e.team != who.team and e.alive]
+            if not enemies:
+                continue
+            self.log("use", skill="夢魔", user=who.name)
+            target = await self.io.pick_target(who, enemies)
+            if target is None or target not in enemies:
+                target = random.choice(enemies)     # 時間切れはランダム
+            target.sleep = True
+            self.log("apply_sleep", target=target.name)
+            await self.flush()
 
     def _act(self, u: Unit, action: Action):
         if action.skill is None:
@@ -314,6 +332,8 @@ class Battle:
             return [u]
         if s.scope == "enemy_all":
             return [e for e in self.units if e.team != u.team and e.alive]
+        if s.scope == "ally_all":
+            return [a for a in self.units if a.team == u.team and a.alive]
         if s.scope in ("enemy_one", "ally_one"):
             return [target]
         return []
@@ -391,16 +411,14 @@ class Battle:
             t.burn += 1
             self.log("apply_burn", target=t.name)
         elif el == "水":
+            # 浄化を発動（味方全体の状態異常とデバフを解除）
+            self.log("use", skill="浄化", user=u.name)
             for a in self.units:
                 if a.team == u.team and a.alive:
                     self._cleanse(a)
             self.log("cleanse_all")
         elif el == "木":
-            enemies = [e for e in self.units if e.team != u.team and e.alive]
-            if enemies:
-                v = random.choice(enemies)   # 対象の選択は未実装（ランダム）
-                v.sleep = True
-                self.log("apply_sleep", target=v.name)
+            self.pending_sleep.append(u)     # 発動はこの行動のあと、発動したプレイヤーが対象を選ぶ
         elif el == "風":
             u.pending_extra = True
             self.log("extra_gain", user=u.name)

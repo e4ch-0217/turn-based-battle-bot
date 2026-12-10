@@ -3,6 +3,7 @@ import random
 
 import discord
 
+from ui_battle import IN_USE
 from game.data import (
     ALL_ELEMENTS, ELEMENT_CHOICES, MAX_SKILLS, POINT_POOL, SKILLS, STAT_BONUS_MAX,
     STAT_INIT, STAT_KEYS, STAT_LABELS, cost_cap, skills_of_element,
@@ -75,8 +76,10 @@ def stat_tag(k: str, v: int) -> str:
 
 def stat_line(d: "Draft", k: str) -> str:
     v = d.stats[k]
+    bonus = v - STAT_INIT[k]
+    plus = f" [＋{bonus}]" if bonus > 0 else ""
     extra = f"（実数 HP{v * 5}）" if k == "HP" else ""
-    return f"{STAT_LABELS[k]}：**{v}**{stat_tag(k, v)}{extra}"
+    return f"{STAT_LABELS[k]}：**{v}**{plus}{stat_tag(k, v)}{extra}"
 
 
 def summary_block(d: "Draft") -> str:
@@ -113,7 +116,8 @@ def make_embed(sess: "Session", idx: int) -> discord.Embed:
         e.description = (f"残りポイント：**{d.remaining}** / {POINT_POOL}"
                          f"（各ステータスは初期値から最大+{STAT_BONUS_MAX}まで。使い切ると次へ進めます）")
         if sess.edit_id:
-            e.description += "\n※特性・属性は変更できません。INTを下げてスキルが入らなくなる場合は保存できません"
+            e.description += ("\n※未使用のポイントは残して保存できます。"
+                              "特性・属性は変更できません。INTを下げてスキルが入らなくなる場合は保存できません")
         e.add_field(name="ステータス", value="\n".join(stat_line(d, k) for k in STAT_KEYS), inline=False)
     elif idx == 2:
         e.description = ("得意と苦手、弱点と耐性は、それぞれ別の属性にしてください\n"
@@ -302,7 +306,7 @@ class StatView(discord.ui.View):
     @discord.ui.button(label="次へ", style=discord.ButtonStyle.success, row=1)
     async def nxt(self, i, b):
         d = self.s.d
-        if d.remaining != 0:
+        if d.remaining != 0 and not self.s.edit_id:
             return await _err(i, f"ポイントを使い切ってください（残り {d.remaining}）")
         if self.s.edit_id:
             if d.cost > d.cap:
@@ -474,9 +478,41 @@ class EditMenuView(discord.ui.View):
     async def skill(self, i, b):
         await go(self.s, i, SKILL_STEP)
 
+    @discord.ui.button(label="キャラを削除", style=discord.ButtonStyle.danger)
+    async def delete(self, i, b):
+        if self.s.edit_id is None:
+            return await _err(i, "このキャラは削除できません")
+        if self.s.edit_id in IN_USE:
+            return await _err(i, "対戦中・募集中のキャラは削除できません")
+        await i.response.edit_message(
+            content=f"「{self.s.d.name}」を削除しますか？\nこの操作は取り消せません（ステータスとスキルも消えます）",
+            embed=None, view=DeleteConfirmView(self.s))
+
     @discord.ui.button(label="閉じる", style=discord.ButtonStyle.secondary)
     async def close(self, i, b):
         await i.response.edit_message(content="編集を終了しました", embed=None, view=None)
+        self.stop()
+
+
+class DeleteConfirmView(discord.ui.View):
+    """削除の最終確認（もう一度押したときだけ消す）"""
+
+    def __init__(self, sess: "Session"):
+        super().__init__(timeout=120)
+        self.s = sess
+
+    @discord.ui.button(label="削除する", style=discord.ButtonStyle.danger)
+    async def yes(self, i, b):
+        if self.s.edit_id in IN_USE:
+            return await i.response.edit_message(content="対戦中・募集中のキャラは削除できません", view=None)
+        if not self.s.storage.delete_owned(self.s.edit_id, self.s.user_id):
+            return await i.response.edit_message(content="このキャラは削除できません（持ち主が違うか、すでに消えています）", view=None)
+        await i.response.edit_message(content=f"🗑 「{self.s.d.name}」を削除しました", view=None)
+        self.stop()
+
+    @discord.ui.button(label="やめる", style=discord.ButtonStyle.secondary)
+    async def no(self, i, b):
+        await show_menu(self.s, i, saved="削除をやめました")
         self.stop()
 
 
