@@ -1,4 +1,4 @@
-"""キャラクターのSQLite保存"""
+"""キャラクター・サーバー設定のSQLite保存"""
 import json
 import os
 import sqlite3
@@ -14,8 +14,18 @@ class Storage:
             " owner_id INTEGER NOT NULL,"
             " data TEXT NOT NULL)"
         )
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS guild_settings ("
+            " guild_id INTEGER PRIMARY KEY,"
+            " recruit_channel_id INTEGER NOT NULL)"
+        )
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS setup_notices ("
+            " guild_id INTEGER PRIMARY KEY)"
+        )
         self.conn.commit()
 
+    # ---------- キャラ ----------
     def create(self, owner_id: int, data: dict) -> int:
         cur = self.conn.execute(
             "INSERT INTO characters (owner_id, data) VALUES (?, ?)",
@@ -50,3 +60,27 @@ class Storage:
             "SELECT id, data FROM characters WHERE owner_id = ? ORDER BY id", (owner_id,)
         ).fetchall()
         return [(cid, json.loads(d)) for cid, d in rows]
+
+    # ---------- サーバー設定 ----------
+    def set_recruit_channel(self, guild_id: int, channel_id: int):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO guild_settings (guild_id, recruit_channel_id) VALUES (?, ?)",
+            (guild_id, channel_id),
+        )
+        # 設定できたので、未設定の案内の記録は消す
+        self.conn.execute("DELETE FROM setup_notices WHERE guild_id = ?", (guild_id,))
+        self.conn.commit()
+
+    def is_notified(self, guild_id: int) -> bool:
+        row = self.conn.execute("SELECT 1 FROM setup_notices WHERE guild_id = ?", (guild_id,)).fetchone()
+        return row is not None
+
+    def mark_notified(self, guild_id: int):
+        self.conn.execute("INSERT OR IGNORE INTO setup_notices (guild_id) VALUES (?)", (guild_id,))
+        self.conn.commit()
+
+    def get_recruit_channel(self, guild_id: int) -> int | None:
+        row = self.conn.execute(
+            "SELECT recruit_channel_id FROM guild_settings WHERE guild_id = ?", (guild_id,)
+        ).fetchone()
+        return row[0] if row else None

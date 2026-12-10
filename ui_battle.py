@@ -147,6 +147,8 @@ class Recruit:
 
     def _make_join(self, team: int):
         async def on_pick(i: discord.Interaction, cid: int):
+            if self.storage.get_owned(cid, i.user.id) is None:
+                return await i.response.edit_message(content="そのキャラは参加できません（持ち主が違います）", view=None)
             if (self.closed or cid in IN_USE or len(self.team_members(team)) >= self.size
                     or any(e["user_id"] == i.user.id for e in self.entries)):
                 return await i.response.edit_message(content="参加できませんでした（満員・使用中など）", view=None)
@@ -328,10 +330,12 @@ class BattleSetupView(discord.ui.View):
     async def on_post(self, i: discord.Interaction):
         if self.char_id is None:
             return await _err(i, "キャラを選んでください")
+        if self.storage.get_owned(self.char_id, i.user.id) is None:
+            return await _err(i, "そのキャラは使えません（持ち主が違います）")
         if self.char_id in IN_USE:
             return await _err(i, "そのキャラは別の対戦で使用中です")
         if self.channel is None:
-            return await _err(i, "募集チャンネルが設定されていません（RECRUIT_CHANNEL_ID を確認）")
+            return await _err(i, "募集チャンネルが設定されていません（管理者が /募集チャンネル設定 を実行してください）")
         recruit = Recruit(self.storage, self.channel, i.user.id, self.size, self.mode, self.turns or None)
         await recruit.add_entry(i.user.id, self.char_id, 1)
         recruit.message = await self.channel.send(embed=recruit.embed(), view=recruit.view)

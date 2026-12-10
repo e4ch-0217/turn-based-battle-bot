@@ -1,4 +1,4 @@
-"""エントリーポイント：パネル設置・スラッシュコマンド"""
+"""エントリーポイント：パネル設置・スラッシュコマンド（複数サーバー対応）"""
 import os
 
 import discord
@@ -12,7 +12,6 @@ from ui_create import start_create, start_edit
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
 GUILD_ID = os.getenv("GUILD_ID")
-RECRUIT_CHANNEL_ID = int(os.getenv("RECRUIT_CHANNEL_ID", "0") or 0)
 DB_PATH = os.getenv("DB_PATH", "data/battle.db")
 
 
@@ -28,15 +27,63 @@ class CreatePanel(discord.ui.View):
 
 
 class BattlePanel(discord.ui.View):
-    """バトル開始パネル（永続）"""
+    """バトル開始パネル（永続）。募集先はサーバーごとの設定を使う"""
 
     def __init__(self):
         super().__init__(timeout=None)
 
     @discord.ui.button(label="バトル開始", style=discord.ButtonStyle.primary, custom_id="panel:battle")
     async def battle(self, i: discord.Interaction, b):
-        channel = i.client.get_channel(RECRUIT_CHANNEL_ID) if RECRUIT_CHANNEL_ID else None
+        ch_id = i.client.storage.get_recruit_channel(i.guild_id) if i.guild_id else None
+        channel = i.client.get_channel(ch_id) if ch_id else None
+        if channel is None:
+            return await i.response.send_message(
+                "このサーバーの募集チャンネルが未設定です。管理者が募集に使うチャンネルで "
+                "`/募集チャンネル設定` を実行してください", ephemeral=True)
         await open_battle_setup(i, i.client.storage, channel)
+
+
+SETUP_NOTICE = (
+    "このサーバーの募集チャンネルが未設定です（または消えています）。\n"
+    "募集に使いたいチャンネルで `/募集チャンネル設定` を実行してください。"
+    "（サーバー管理の権限が必要です）"
+)
+
+
+async def notify_setup(guild: discord.Guild):
+    """未設定の案内を、システムチャンネル→オーナーDMの順に送る（1回だけ）"""
+    storage = bot.storage
+    if storage.is_notified(guild.id):
+        return
+    sent = False
+    sys_ch = guild.system_channel
+    if sys_ch is not None and sys_ch.permissions_for(guild.me).send_messages:
+        try:
+            await sys_ch.send(SETUP_NOTICE)
+            sent = True
+        except discord.HTTPException:
+            pass
+    if not sent:
+        try:
+            owner = guild.owner or await bot.fetch_user(guild.owner_id)
+            await owner.send(f"【{guild.name}】\n{SETUP_NOTICE}")
+            sent = True
+        except discord.HTTPException:
+            pass
+    if sent:
+        storage.mark_notified(guild.id)
+
+
+async def check_guild(guild: discord.Guild):
+    """募集チャンネルが未設定・消えている場合だけ案内する"""
+    ch_id = bot.storage.get_recruit_channel(guild.id)
+    if ch_id is not None:
+        try:
+            await bot.fetch_channel(ch_id)
+            return
+        except discord.HTTPException:
+            pass
+    await notify_setup(guild)
 
 
 class BattleBot(discord.Client):
@@ -57,15 +104,41 @@ class BattleBot(discord.Client):
 
     async def on_ready(self):
         print(f"ログインしました: {self.user}")
+        for guild in self.guilds:
+            await check_guild(guild)
+
+    async def on_guild_join(self, guild: discord.Guild):
+        await check_guild(guild)
 
 
 bot = BattleBot()
 
 
+def _is_manager(i: discord.Interaction) -> bool:
+    return bool(i.user.guild_permissions.manage_guild)
+
+
+@bot.tree.command(name="募集チャンネル設定", description="このチャンネルを、このサーバーの募集チャンネルにします")
+@app_commands.default_permissions(manage_guild=True)
+async def set_recruit(i: discord.Interaction):
+    if i.guild_id is None:
+        return await i.response.send_message("サーバー内で実行してください", ephemeral=True)
+    if not _is_manager(i):
+        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
+    i.client.storage.set_recruit_channel(i.guild_id, i.channel_id)
+    await i.response.send_message(f"✅ このチャンネルを募集チャンネルに設定しました（{i.channel.mention}）", ephemeral=True)
+
+
 @bot.tree.command(name="パネル設置", description="キャラ作成・バトル開始のパネルを設置します")
 @app_commands.default_permissions(manage_guild=True)
 async def setup_panels(i: discord.Interaction):
-    await i.response.send_message("パネルを設置します", ephemeral=True)
+    if not _is_manager(i):
+        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
+    if i.guild_id and i.client.storage.get_recruit_channel(i.guild_id) is None:
+        note = "\n⚠ 募集チャンネルが未設定です。`/募集チャンネル設定` を先に実行してください。"
+    else:
+        note = ""
+    await i.response.send_message("パネルを設置します" + note, ephemeral=True)
     await i.channel.send(
         embed=discord.Embed(
             title="🧑‍🎨 キャラ作成",
@@ -77,7 +150,7 @@ async def setup_panels(i: discord.Interaction):
     await i.channel.send(
         embed=discord.Embed(
             title="⚔ バトル開始",
-            description="キャラを選んで対戦を募集します。募集は募集チャンネルに投稿されます。",
+            description="キャラを選んで対戦を募集します。募集は、このサーバーの募集チャンネルに投稿されます。",
             color=0x3498DB,
         ),
         view=BattlePanel(),
