@@ -18,3 +18,7 @@ STOP_CHANCE = 1 / 8                      # フルパワースラッシュ命中�
 PARALYSIS_TURNS = 3                      # 麻痺1回あたりの持続ラウンド
 PARALYSIS_CHANCE = 0.5                   # 麻痺で行動できない確率
 KNIFE_SLASH_CHANCE = 0.5                 # 隠しナイフの裂傷確率
+
+# 演出ログの待ち時間（秒）
+LOG_LINE_DELAY_SEC = 1.5                 # 1行ごとの待ち時間
+LOG_ROUND_DELAY_SEC = 2.0                # ターンの区切り（━━ ターン N ━━）のあとの待ち時間

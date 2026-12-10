@@ -23,6 +23,13 @@ class Storage:
             "CREATE TABLE IF NOT EXISTS setup_notices ("
             " guild_id INTEGER PRIMARY KEY)"
         )
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS user_channels ("
+            " guild_id INTEGER NOT NULL,"
+            " user_id INTEGER NOT NULL,"
+            " channel_id INTEGER NOT NULL,"
+            " PRIMARY KEY (guild_id, user_id))"
+        )
         self.conn.commit()
 
     # ---------- キャラ ----------
@@ -84,3 +91,18 @@ class Storage:
             "SELECT recruit_channel_id FROM guild_settings WHERE guild_id = ?", (guild_id,)
         ).fetchone()
         return row[0] if row else None
+
+    # ---------- 本人専用チャンネル ----------
+    def get_user_channel(self, guild_id: int, user_id: int) -> int | None:
+        row = self.conn.execute(
+            "SELECT channel_id FROM user_channels WHERE guild_id = ? AND user_id = ?",
+            (guild_id, user_id),
+        ).fetchone()
+        return row[0] if row else None
+
+    def set_user_channel(self, guild_id: int, user_id: int, channel_id: int):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO user_channels (guild_id, user_id, channel_id) VALUES (?, ?, ?)",
+            (guild_id, user_id, channel_id),
+        )
+        self.conn.commit()

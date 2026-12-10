@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from game.data import SKILLS  # noqa: E402
+import game.engine as engine_mod  # noqa: E402
 from game.engine import Action, Battle, Unit  # noqa: E402
 
 SKILL_NAMES = ["ジャブ", "エンバーフレイム", "ファイア", "パワースラッシュ", "拡散弾", "守護", "浄化", "夢魔",
@@ -63,6 +64,8 @@ async def run_once(seed: int, mode: str) -> dict:
 
 
 async def main():
+    engine_mod.LOG_LINE_DELAY_SEC = 0   # テストでは待ち時間をなくす
+    engine_mod.LOG_ROUND_DELAY_SEC = 0
     results = {"simultaneous": 0, "alternating": 0}
     for seed in range(200):
         for mode in ("simultaneous", "alternating"):

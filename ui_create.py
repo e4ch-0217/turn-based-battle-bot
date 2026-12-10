@@ -1,4 +1,4 @@
-"""キャラクリ：6段階の画面を切り替えて作成する（スキル編集は5段階目だけ）"""
+"""キャラクリ：本人専用チャンネルの中で、段階式の画面を作る（本人とBotだけが見られる）"""
 import random
 
 import discord
@@ -55,41 +55,81 @@ class Draft:
 
 
 class Session:
-    def __init__(self, storage, user_id: int, edit_id: int | None = None, record: dict | None = None):
+    def __init__(self, storage, user_id: int, channel, edit_id: int | None = None, record: dict | None = None):
         self.storage = storage
         self.user_id = user_id
+        self.channel = channel        # 本人専用チャンネル
         self.edit_id = edit_id
         self.d = Draft(record)
+        self.msg: discord.Message | None = None   # 作業中のメッセージ（同じものを書き換える）
 
 
-# ---------- 共通 ----------
-async def _err(i: discord.Interaction, msg: str):
-    await i.response.send_message(msg, ephemeral=True)
+# ---------- 表示の部品 ----------
+def stat_tag(k: str, v: int) -> str:
+    if v == STAT_INIT[k] + STAT_BONUS_MAX:
+        return "（最大値）"
+    if v == STAT_INIT[k]:
+        return "（初期値）"
+    return ""
 
 
-def _skill_list(d: Draft) -> str:
+def stat_line(d: "Draft", k: str) -> str:
+    v = d.stats[k]
+    extra = f"（実数 HP{v * 5}）" if k == "HP" else ""
+    return f"{STAT_LABELS[k]}：**{v}**{stat_tag(k, v)}{extra}"
+
+
+def summary_block(d: "Draft") -> str:
+    return "\n".join([
+        f"名前：{d.name or '-'}",
+        f"HP：{d.stats['HP'] * 5}",
+        f"属性：得意 {d.good or '-'}／苦手 {d.bad or '-'}／弱点 {d.weak or '-'}／耐性 {d.resist or '-'}",
+        f"スキル：{len(d.skills)}個（コスト {d.cost}/{d.cap}）",
+    ])
+
+
+def _skill_list(d: "Draft") -> str:
     return "\n".join(f"・{n}（{SKILLS[n].describe()}）" for n in d.skills) or "なし"
 
 
-def make_embed(sess: Session, idx: int) -> discord.Embed:
+def char_card(rec: dict) -> discord.Embed:
+    """キャラの内容を見る画面（/キャラ確認）"""
+    d = Draft(rec)
+    e = discord.Embed(title=f"🧾 {d.name}", color=COLOR)
+    e.add_field(name="HP", value=str(d.stats["HP"] * 5), inline=True)
+    e.add_field(name="ステータス", value="\n".join(stat_line(d, k) for k in STAT_KEYS), inline=False)
+    e.add_field(name="属性", value=f"得意 {d.good} ／ 苦手 {d.bad}\n弱点 {d.weak} ／ 耐性 {d.resist}", inline=False)
+    e.add_field(name=f"スキル（コスト {d.cost}/{d.cap}）", value=_skill_list(d), inline=False)
+    return e
+
+
+def make_embed(sess: "Session", idx: int) -> discord.Embed:
     d = sess.d
     title = f"スキル編集（{STEP_TITLES[idx]}）" if sess.edit_id else f"キャラクリ {idx + 1}/6：{STEP_TITLES[idx]}"
     e = discord.Embed(title=title, color=COLOR)
     if idx == 0:
-        e.description = f"名前：**{d.name or '未入力'}**\n「名前を入力」か「おまかせ」を選んでください"
+        e.description = "キャラクターの名前を決めてください（「名前を入力」か「おまかせ」）"
     elif idx == 1:
-        e.description = (f"残りポイント：**{d.remaining}** / {POINT_POOL}\n"
-                         f"各ステータスは初期値から最大+{STAT_BONUS_MAX}まで。ポイントを使い切ると次へ進めます")
-        e.add_field(name="ステータス", value="\n".join(f"{STAT_LABELS[k]}：**{d.stats[k]}**" for k in STAT_KEYS))
+        e.description = (f"残りポイント：**{d.remaining}** / {POINT_POOL}"
+                         f"（各ステータスは初期値から最大+{STAT_BONUS_MAX}まで。使い切ると次へ進めます）")
+        e.add_field(name="ステータス", value="\n".join(stat_line(d, k) for k in STAT_KEYS), inline=False)
     elif idx == 2:
-        e.description = (f"得意：**{d.good or '-'}**　苦手：**{d.bad or '-'}**\n"
-                         f"弱点：**{d.weak or '-'}**　耐性：**{d.resist or '-'}**\n\n"
-                         "得意と苦手、弱点と耐性はそれぞれ別の属性にしてください")
+        e.description = ("得意と苦手、弱点と耐性は、それぞれ別の属性にしてください\n"
+                         f"得意：**{d.good or '-'}**　苦手：**{d.bad or '-'}**\n"
+                         f"弱点：**{d.weak or '-'}**　耐性：**{d.resist or '-'}**")
     elif idx == 3:
         e.description = TRAIT_TEXT
     elif idx == 4:
-        e.description = f"コスト：**{d.cost} / {d.cap}**　（{len(d.skills)}/{MAX_SKILLS}）"
+        e.description = (f"残りコスト：**{d.cap - d.cost}**（上限 {d.cap} ／ 使用中 {d.cost}）"
+                         f"　{len(d.skills)}/{MAX_SKILLS}個")
         e.add_field(name="選択中のスキル", value=_skill_list(d), inline=False)
+        if d.sel_skill:
+            sk = SKILLS[d.sel_skill]
+            after = d.cap - d.cost - sk.cost
+            note = "　※コスト超過（追加できません）" if after < 0 else ""
+            e.add_field(name="追加しようとしている技",
+                        value=f"{sk.name}（コスト{sk.cost}）→ 追加すると残りコスト **{after}**{note}",
+                        inline=False)
     else:
         e.description = "内容を確認して「保存する」を押してください"
         e.add_field(name="名前", value=d.name or "-", inline=True)
@@ -97,18 +137,30 @@ def make_embed(sess: Session, idx: int) -> discord.Embed:
         e.add_field(name="ステータス", value=" / ".join(f"{k} {d.stats[k]}" for k in STAT_KEYS), inline=False)
         e.add_field(name="属性", value=f"得意 {d.good} ／ 苦手 {d.bad}\n弱点 {d.weak} ／ 耐性 {d.resist}", inline=False)
         e.add_field(name=f"スキル（コスト {d.cost}/{d.cap}）", value=_skill_list(d), inline=False)
+    if idx < 5:
+        e.add_field(name="ここまでの設定", value=summary_block(d), inline=False)
     return e
 
 
-async def go(sess: Session, i: discord.Interaction, idx: int, new: bool = False):
+async def go(sess: Session, i: discord.Interaction, idx: int):
+    """作業中のメッセージを、次の段階の画面に書き換える"""
     view = VIEWS[idx](sess)
     emb = make_embed(sess, idx)
-    if new:
-        await i.response.send_message(embed=emb, view=view, ephemeral=True)
+    if sess.msg is None:
+        if not i.response.is_done():
+            await i.response.defer()
+        sess.msg = await sess.channel.send(embed=emb, view=view)
+    elif i.response.is_done():
+        await sess.msg.edit(embed=emb, view=view)
     else:
         await i.response.edit_message(embed=emb, view=view)
 
 
+async def _err(i: discord.Interaction, msg: str):
+    await i.response.send_message(msg, ephemeral=True)
+
+
+# ---------- おまかせ ----------
 def auto_stats(d: Draft):
     d.stats = dict(STAT_INIT)
     pts = POINT_POOL
@@ -155,13 +207,14 @@ class NameModal(discord.ui.Modal, title="キャラクター名"):
         self.sess = sess
 
     async def on_submit(self, i: discord.Interaction):
+        await i.response.defer()
         self.sess.d.name = self.name_input.value.strip() or random.choice(RANDOM_NAMES)
-        await go(self.sess, i, 1, new=True)
+        await go(self.sess, i, 1)
 
 
 class NameView(discord.ui.View):
     def __init__(self, sess: Session):
-        super().__init__(timeout=900)
+        super().__init__(timeout=None)
         self.s = sess
 
     @discord.ui.button(label="名前を入力", style=discord.ButtonStyle.primary)
@@ -183,7 +236,7 @@ class NameView(discord.ui.View):
 # ---------- ステータス ----------
 class StatView(discord.ui.View):
     def __init__(self, sess: Session):
-        super().__init__(timeout=900)
+        super().__init__(timeout=None)
         self.s = sess
         d = sess.d
         self.sel = discord.ui.Select(
@@ -236,7 +289,7 @@ class ElemView(discord.ui.View):
     SLOTS = [("good", "得意"), ("bad", "苦手"), ("weak", "弱点"), ("resist", "耐性")]
 
     def __init__(self, sess: Session):
-        super().__init__(timeout=900)
+        super().__init__(timeout=None)
         self.s = sess
         for row, (attr, label) in enumerate(self.SLOTS):
             sel = discord.ui.Select(
@@ -270,7 +323,7 @@ class ElemView(discord.ui.View):
 # ---------- 特性（未実装） ----------
 class TraitView(discord.ui.View):
     def __init__(self, sess: Session):
-        super().__init__(timeout=900)
+        super().__init__(timeout=None)
         self.s = sess
 
     @discord.ui.button(label="次へ", style=discord.ButtonStyle.success)
@@ -281,7 +334,7 @@ class TraitView(discord.ui.View):
 # ---------- スキル ----------
 class SkillView(discord.ui.View):
     def __init__(self, sess: Session):
-        super().__init__(timeout=900)
+        super().__init__(timeout=None)
         self.s = sess
         d = sess.d
         self.elem = discord.ui.Select(
@@ -292,12 +345,17 @@ class SkillView(discord.ui.View):
         self.elem.callback = self.on_elem
         self.add_item(self.elem)
 
+        remaining = d.cap - d.cost
         cands = [s for s in skills_of_element(d.sel_elem) if s.name not in d.skills] if d.sel_elem else []
-        opts = [discord.SelectOption(label=s.name, description=s.describe()[:100], value=s.name,
-                                     default=(s.name == d.sel_skill)) for s in cands[:25]]
+        opts = []
+        for s in cands[:25]:
+            over = "　※超過" if s.cost > remaining else ""
+            opts.append(discord.SelectOption(
+                label=f"{s.name}（コスト{s.cost}）{over}"[:100],
+                description=s.describe()[:100], value=s.name, default=(s.name == d.sel_skill)))
         if not opts:
             opts = [discord.SelectOption(label="（先に属性を選んでください）", value="none")]
-        self.skill = discord.ui.Select(placeholder="技を選択", options=opts, row=1)
+        self.skill = discord.ui.Select(placeholder="技を選択（コストつき）", options=opts, row=1)
         self.skill.callback = self.on_skill
         self.add_item(self.skill)
 
@@ -346,7 +404,7 @@ class SkillView(discord.ui.View):
 # ---------- 確認 ----------
 class ConfirmView(discord.ui.View):
     def __init__(self, sess: Session):
-        super().__init__(timeout=900)
+        super().__init__(timeout=None)
         self.s = sess
 
     @discord.ui.button(label="保存する", style=discord.ButtonStyle.success)
@@ -371,12 +429,47 @@ class ConfirmView(discord.ui.View):
 VIEWS = [NameView, StatView, ElemView, TraitView, SkillView, ConfirmView]
 
 
+# ---------- 本人専用チャンネル ----------
+async def ensure_work_channel(guild: discord.Guild, user: discord.Member, storage):
+    """本人専用チャンネルを返す。なければ作る（本人とBotだけが見られる）。失敗時は None"""
+    cid = storage.get_user_channel(guild.id, user.id)
+    if cid:
+        ch = guild.get_channel(cid)
+        if ch is None:
+            try:
+                ch = await guild.fetch_channel(cid)
+            except discord.HTTPException:
+                ch = None
+        if ch is not None:
+            return ch
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        user: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
+        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True,
+                                              manage_messages=True, manage_channels=True),
+    }
+    try:
+        ch = await guild.create_text_channel(
+            f"キャラクリ-{user.name}"[:90], overwrites=overwrites,
+            reason="本人専用のキャラクリ・スキル編集チャンネル")
+    except discord.HTTPException:
+        return None
+    storage.set_user_channel(guild.id, user.id, ch.id)
+    return ch
+
+
 # ---------- 入口 ----------
 async def start_create(i: discord.Interaction, storage):
-    sess = Session(storage, i.user.id)
-    await i.response.send_message(embed=make_embed(sess, 0), view=NameView(sess), ephemeral=True)
+    await i.response.defer(ephemeral=True)
+    ch = await ensure_work_channel(i.guild, i.user, storage)
+    if ch is None:
+        return await i.followup.send(
+            "専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+    await i.followup.send(f"キャラクリは {ch.mention} で行ってください", ephemeral=True)
+    sess = Session(storage, i.user.id, ch)
+    sess.msg = await ch.send(embed=make_embed(sess, 0), view=NameView(sess))
 
 
 async def start_edit(i: discord.Interaction, storage, cid: int, record: dict):
-    sess = Session(storage, i.user.id, edit_id=cid, record=record)
-    await go(sess, i, SKILL_STEP, new=True)
+    sess = Session(storage, i.user.id, i.channel, edit_id=cid, record=record)
+    await go(sess, i, SKILL_STEP)

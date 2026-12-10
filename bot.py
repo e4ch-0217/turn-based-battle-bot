@@ -7,7 +7,8 @@ from dotenv import load_dotenv
 
 from game.storage import Storage
 from ui_battle import IN_USE, CharPick, open_battle_setup
-from ui_create import start_create, start_edit
+from ui_codex import CodexView
+from ui_create import char_card, ensure_work_channel, start_create, start_edit
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
@@ -142,7 +143,7 @@ async def setup_panels(i: discord.Interaction):
     await i.channel.send(
         embed=discord.Embed(
             title="🧑‍🎨 キャラ作成",
-            description="ボタンを押すと、あなた専用の画面でキャラクターを作れます。",
+            description="ボタンを押すと、あなた専用のチャンネルでキャラクターを作れます（他の人には見えません）。",
             color=0x2ECC71,
         ),
         view=CreatePanel(),
@@ -157,13 +158,16 @@ async def setup_panels(i: discord.Interaction):
     )
 
 
-@bot.tree.command(name="スキル編集", description="自分のキャラのスキルを編集します")
+@bot.tree.command(name="スキル編集", description="自分のキャラのスキルを編集します（専用チャンネルで行う）")
 async def edit_skills(i: discord.Interaction):
+    await i.response.defer(ephemeral=True)
     storage = i.client.storage
+    ch = await ensure_work_channel(i.guild, i.user, storage)
+    if ch is None:
+        return await i.followup.send("専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
     chars = [(cid, rec) for cid, rec in storage.list_by_owner(i.user.id) if cid not in IN_USE]
     if not chars:
-        return await i.response.send_message(
-            "編集できるキャラがいません（作成していない、または対戦中・募集中のキャラです）", ephemeral=True)
+        return await i.followup.send("編集できるキャラがいません（作成していない、または対戦中・募集中のキャラです）", ephemeral=True)
 
     async def on_pick(pick_i: discord.Interaction, cid: int):
         # 選ばれたあとにも、持ち主と使用状況を確かめる
@@ -172,7 +176,29 @@ async def edit_skills(i: discord.Interaction):
             return await pick_i.response.edit_message(content="そのキャラは編集できません", view=None)
         await start_edit(pick_i, storage, cid, rec)
 
-    await i.response.send_message("編集するキャラを選んでください", view=CharPick(chars, on_pick), ephemeral=True)
+    await i.followup.send(f"スキル編集は {ch.mention} で行ってください", ephemeral=True)
+    await ch.send("編集するキャラを選んでください", view=CharPick(chars, on_pick))
+
+
+@bot.tree.command(name="キャラ確認", description="自分のキャラの内容を見ます（専用チャンネルで表示）")
+async def check_char(i: discord.Interaction):
+    await i.response.defer(ephemeral=True)
+    storage = i.client.storage
+    ch = await ensure_work_channel(i.guild, i.user, storage)
+    if ch is None:
+        return await i.followup.send("専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+    chars = storage.list_by_owner(i.user.id)
+    if not chars:
+        return await i.followup.send("まだキャラがいません。「キャラ作成」から作ってください", ephemeral=True)
+
+    async def on_pick(pick_i: discord.Interaction, cid: int):
+        rec = storage.get_owned(cid, pick_i.user.id)
+        if rec is None:
+            return await pick_i.response.edit_message(content="そのキャラは見られません", view=None)
+        await pick_i.response.edit_message(content=None, embed=char_card(rec), view=None)
+
+    await i.followup.send(f"キャラ確認は {ch.mention} で行ってください", ephemeral=True)
+    await ch.send("確認するキャラを選んでください", view=CharPick(chars, on_pick))
 
 
 if __name__ == "__main__":

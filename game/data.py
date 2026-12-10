@@ -101,9 +101,9 @@ def _build_skills() -> dict:
     # 物理（射撃）
     add(Skill("拡散弾オーバードロー", "phys", "射撃", "小", "enemy_all", 1, 2, POWER_MULTI["小"]))
     add(Skill("拡散弾", "phys", "射撃", "極小", "enemy_all", 4, 4, POWER_MULTI["極小"], flags=F({"half"})))
-    add(Skill("通常弾二連撃ち", "phys", "射撃", "極小", "enemy_one", 3, None, POWER_SINGLE["極小"],
-              hits=2, flags=F({"half"})))
-    add(Skill("通常弾", "phys", "射撃", "極小", "enemy_all", 1, None, POWER_MULTI["極小"], flags=F({"half"})))
+    add(Skill("通常弾二連撃ち", "phys", "射撃", "極小", "enemy_one", 3, 5, POWER_SINGLE["極小"] // 2,
+              hits=2))
+    add(Skill("通常弾", "phys", "射撃", "極小", "enemy_one", 1, None, POWER_SINGLE["極小"]))
     # 物理（斬撃）
     add(Skill("隠しナイフ", "phys", "斬撃", "", "enemy_one", 0, None, 0, flags=F({"knife"})))
     add(Skill("パワースラッシュ", "phys", "斬撃", "中", "enemy_one", 2, 5, POWER_SINGLE["中"]))

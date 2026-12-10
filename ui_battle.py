@@ -166,7 +166,7 @@ class Recruit:
             guild.default_role: discord.PermissionOverwrite(
                 view_channel=True, send_messages=False, read_message_history=True),
             guild.me: discord.PermissionOverwrite(
-                view_channel=True, send_messages=True, manage_channels=True, manage_messages=True),
+                view_channel=True, send_messages=True, manage_channels=True),
         }
         try:
             ch = await guild.create_text_channel(
@@ -206,7 +206,10 @@ class Recruit:
                 IN_USE.discard(en["char_id"])
 
         if result is not None:
-            await self.channel.send(embed=result_embed(result, units, progress))
+            embed = result_embed(result, units, progress)
+            if own:
+                await progress.send(embed=embed)     # 進行チャンネルにも結果を残す
+            await self.channel.send(embed=embed)     # 募集チャンネルには必ず送る
         await finish_channel(progress, self.host_id, own)
 
     async def close(self, reason: str):
@@ -514,15 +517,27 @@ class DiscordBattleIO:
         return "\n".join(f"・{line}" for line in prev) or "（なし）"
 
     def _status_text(self) -> str:
-        lines = []
+        blocks = []
         for u in self.units:
             if u.left:
-                lines.append(f"{u.name}：退場")
+                blocks.append(f"**{u.name}**　退場")
                 continue
-            tags = u.status_tags()
-            tag = f"（{'・'.join(tags)}）" if tags else ""
-            lines.append(f"{u.name} {u.hp}/{u.hp_max}{tag}")
-        return "\n".join(lines)
+            debuffs = [t for t in u.status_tags() if t.startswith(("火傷", "麻痺", "裂傷", "睡眠", "硬直"))]
+            buffs = []
+            if u.tekkeki:
+                buffs.append("鉄壁")
+            if u.sheathe:
+                buffs.append("納刀（次の斬撃×1.5）")
+            if u.threat:
+                buffs.append(f"脅威の命中率（×{2 ** u.threat}）")
+            blocks.append(
+                f"**{u.name}**　HP:{u.hp}/{u.hp_max}\n"
+                f"得意属性：{u.good}\n"
+                f"状態異常：{'・'.join(debuffs) or 'なし'}\n"
+                f"バフ：{'・'.join(buffs) or 'なし'}\n"
+                f"デバフ：{'・'.join(debuffs) or 'なし'}"
+            )
+        return "\n\n".join(blocks)
 
     def _embed(self, turn: int, suffix: str = "") -> discord.Embed:
         e = discord.Embed(title=text("prompt_title", turn=turn, mode=MODE_NAMES[self.mode]) + suffix,
@@ -584,7 +599,7 @@ class DiscordBattleIO:
         label = "追加行動" if extra else "行動"
         turn = self.battle.turn if self.battle else 0
         embed = self._embed(turn, f"（{unit.name} の{label}）")
-        msg = await self.channel.send(content=f"**{unit.name}** の{label}を選んでください（{ALTERNATING_INPUT_SEC}秒）",
+        msg = await self.channel.send(content=f"<@{unit.owner_id}> {unit.name}の{label}を選んでください（{ALTERNATING_INPUT_SEC}秒）",
                                       embed=embed, view=view)
         try:
             result = await asyncio.wait_for(fut, ALTERNATING_INPUT_SEC)

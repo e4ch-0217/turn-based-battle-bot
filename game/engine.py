@@ -1,14 +1,15 @@
 """戦闘ロジック（Discordに依存しない）。文言は messages.py、数値は config.py。"""
 from __future__ import annotations
 
+import asyncio
 import math
 import random
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
 from config import (
-    BURN_DAMAGE, CRIT_MULT, KNIFE_SLASH_CHANCE, PARALYSIS_CHANCE,
-    PARALYSIS_TURNS, SHOOT_CRIT_MULT, STOP_CHANCE,
+    BURN_DAMAGE, CRIT_MULT, KNIFE_SLASH_CHANCE, LOG_LINE_DELAY_SEC, LOG_ROUND_DELAY_SEC,
+    PARALYSIS_CHANCE, PARALYSIS_TURNS, SHOOT_CRIT_MULT, STOP_CHANCE,
 )
 from game.data import POWER_SINGLE
 from messages import text
@@ -130,9 +131,11 @@ class Battle:
         self.round_summary.append(line)
 
     async def flush(self):
-        if self.logs:
-            await self.io.say("\n".join(self.logs))
-            self.logs.clear()
+        # 1行ずつ送り、行の間に待ち時間を入れる（ターンの区切りは長めに待つ）
+        for line in self.logs:
+            await self.io.say(line)
+            await asyncio.sleep(LOG_ROUND_DELAY_SEC if line.startswith("━━") else LOG_LINE_DELAY_SEC)
+        self.logs.clear()
 
     # ---------- 状態 ----------
     def alive_teams(self) -> set:
