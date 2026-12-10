@@ -5,8 +5,10 @@ import discord
 from discord import app_commands
 from dotenv import load_dotenv
 
+from config import VERSION
 from game.storage import Storage
 from ui_battle import IN_USE, CharPick, open_battle_setup
+from ui_admin import AdminCharView, ranking_embed
 from ui_codex import CodexView
 from ui_create import char_card, ensure_work_channel, start_create, start_edit
 
@@ -209,6 +211,27 @@ async def codex(i: discord.Interaction):
         return await i.followup.send("専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
     await i.followup.send(f"スキル図鑑は {ch.mention} で見られます", ephemeral=True)
     await ch.send("📖 スキル図鑑：属性を選んでください", view=CodexView())
+
+
+@bot.tree.command(name="勝率ランキング", description="このサーバーのキャラ別勝率（5試合以上）を見ます（管理者用）")
+@app_commands.default_permissions(manage_guild=True)
+async def ranking(i: discord.Interaction):
+    if not _is_manager(i):
+        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
+    await i.response.send_message(embed=ranking_embed(i.client.storage, i.guild_id), ephemeral=True)
+
+
+@bot.tree.command(name="キャラ性能一覧", description="Botに作られたすべてのキャラの性能を見ます（管理者用）")
+@app_commands.default_permissions(manage_guild=True)
+async def all_chars(i: discord.Interaction):
+    if not _is_manager(i):
+        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
+    await i.response.send_message("キャラを選んでください", view=AdminCharView(i.client.storage), ephemeral=True)
+
+
+@bot.tree.command(name="バージョン", description="Botの現在のバージョンを表示します")
+async def version_cmd(i: discord.Interaction):
+    await i.response.send_message(f"現在のバージョン：v{VERSION}", ephemeral=True)
 
 
 if __name__ == "__main__":

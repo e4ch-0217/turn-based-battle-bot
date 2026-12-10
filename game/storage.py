@@ -24,6 +24,27 @@ class Storage:
             " guild_id INTEGER PRIMARY KEY)"
         )
         self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS match_results ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " guild_id INTEGER NOT NULL,"
+            " mode TEXT NOT NULL,"
+            " winner INTEGER,"
+            " reason TEXT,"
+            " turns INTEGER,"
+            " ended_at TEXT DEFAULT CURRENT_TIMESTAMP)"
+        )
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS match_members ("
+            " match_id INTEGER NOT NULL,"
+            " char_id INTEGER NOT NULL,"
+            " owner_id INTEGER NOT NULL,"
+            " team INTEGER NOT NULL,"
+            " left_match INTEGER NOT NULL,"
+            " hp_end INTEGER NOT NULL,"
+            " hp_max INTEGER NOT NULL,"
+            " PRIMARY KEY (match_id, char_id))"
+        )
+        self.conn.execute(
             "CREATE TABLE IF NOT EXISTS user_channels ("
             " guild_id INTEGER NOT NULL,"
             " user_id INTEGER NOT NULL,"
@@ -112,3 +133,36 @@ class Storage:
         cur = self.conn.execute("DELETE FROM characters WHERE id = ? AND owner_id = ?", (cid, owner_id))
         self.conn.commit()
         return cur.rowcount > 0
+
+    # ---------- 試合結果・集計 ----------
+    def record_match(self, guild_id: int, mode: str, winner, reason: str, turns: int, members: list):
+        cur = self.conn.execute(
+            "INSERT INTO match_results (guild_id, mode, winner, reason, turns) VALUES (?, ?, ?, ?, ?)",
+            (guild_id, mode, winner, reason, turns),
+        )
+        mid = cur.lastrowid
+        for m in members:
+            self.conn.execute(
+                "INSERT INTO match_members (match_id, char_id, owner_id, team, left_match, hp_end, hp_max)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (mid, m["char_id"], m["owner_id"], m["team"], int(m["left"]), m["hp_end"], m["hp_max"]),
+            )
+        self.conn.commit()
+
+    def ranking(self, guild_id: int, min_games: int) -> list:
+        """(char_id, 試合数, 勝ち数) の一覧。勝率の高い順"""
+        rows = self.conn.execute(
+            "SELECT m.char_id, COUNT(*) AS total,"
+            " SUM(CASE WHEN r.winner = m.team THEN 1 ELSE 0 END) AS wins"
+            " FROM match_members m JOIN match_results r ON r.id = m.match_id"
+            " WHERE r.guild_id = ?"
+            " GROUP BY m.char_id HAVING total >= ?"
+            " ORDER BY (wins * 1.0 / total) DESC, total DESC LIMIT 20",
+            (guild_id, min_games),
+        ).fetchall()
+        return rows
+
+    def list_all(self) -> list:
+        """(char_id, owner_id, data) をすべて返す（管理者用）"""
+        rows = self.conn.execute("SELECT id, owner_id, data FROM characters ORDER BY id").fetchall()
+        return [(cid, owner, json.loads(d)) for cid, owner, d in rows]

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 # ---------- 属性 ----------
 MAGIC_ELEMENTS = ["火", "水", "木", "風", "土", "雷"]          # 基礎魔法スキル
 PHYS_ELEMENTS = ["打撃", "斬撃", "射撃"]                       # 物理スキル
-SPECIAL_ELEMENTS = ["祝福", "呪怨"]                            # 特殊魔法スキル（変わり種）
+SPECIAL_ELEMENTS = ["祝福", "呪怨", "吸収"]                            # 特殊魔法スキル（変わり種）
 ALL_ELEMENTS = MAGIC_ELEMENTS + PHYS_ELEMENTS                  # 得意・苦手・弱点・耐性の候補（9）
 ELEMENT_CHOICES = MAGIC_ELEMENTS + PHYS_ELEMENTS + SPECIAL_ELEMENTS
 
@@ -114,7 +114,13 @@ def _build_skills() -> dict:
     # 特殊魔法（祝福・呪怨）
     add(Skill("浄化", "special", "祝福", "", "ally_all", 3, 2))
     add(Skill("守護", "special", "祝福", "", "self", 4, 3))
+    add(Skill("ディバイン・シールド", "special", "祝福", "", "self", 5, 2, flags=F({"reflect"})))
     add(Skill("夢魔", "special", "呪怨", "", "enemy_one", 3, 2))
+    # 吸収（特殊魔法）：与えたダメージの25%を回復（クリティカル時200%）
+    add(Skill("極小アブソーブ", "special", "吸収", "極小", "enemy_one", 3, None, POWER_SINGLE["極小"], flags=F({"absorb"})))
+    add(Skill("メガアブソーブ", "special", "吸収", "小", "enemy_one", 4, 4, POWER_SINGLE["小"], flags=F({"absorb"})))
+    add(Skill("ギガアブソーブ", "special", "吸収", "中", "enemy_one", 6, 4, POWER_SINGLE["中"], flags=F({"absorb"})))
+    add(Skill("テラアブソーブ", "special", "吸収", "大", "enemy_one", 7, 4, POWER_SINGLE["大"], flags=F({"absorb"})))
     return out
 
 

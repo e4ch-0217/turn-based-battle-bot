@@ -15,6 +15,8 @@ from game.data import POWER_SINGLE
 from messages import text
 
 TACKLE_CHARGED_POWER = POWER_SINGLE["大"]
+ABSORB_RATE = 0.25          # 吸収：与えたダメージの25%を回復
+ABSORB_CRIT_MULT = 2.0       # 吸収のクリティカル時は回復量200%
 
 
 def attack_mult(value: int) -> float:
@@ -57,6 +59,7 @@ class Unit:
     charged: bool = False
     sheathe: bool = False
     pending_extra: bool = False
+    reflect: bool = False         # ディバイン・シールド：次の魔法攻撃を1回反射
     left: bool = False            # 退場済み（以後は敵の対象にもならず、行動もしない）
 
     def __post_init__(self):
@@ -85,6 +88,8 @@ class Unit:
             tags.append("裂傷")
         if self.tekkeki:
             tags.append("鉄壁")
+        if self.reflect:
+            tags.append("ディバイン・シールド")
         if self.threat:
             tags.append(f"脅威{self.threat}")
         return tags
@@ -299,6 +304,9 @@ class Battle:
         elif s.name == "守護":
             u.tekkeki = True
             self.log("tekkeki_gain", user=u.name)
+        elif "reflect" in s.flags:
+            u.reflect = True
+            self.log("reflect_gain", user=u.name)
         elif s.name == "夢魔":
             for t in targets:
                 t.sleep = True
@@ -374,11 +382,37 @@ class Battle:
                 u.sheathe = False
 
         dmg = max(1, round(base * atk * dfn * el_a * el_d * mult))
+
+        # 反射：魔法攻撃（基礎・吸収）を、1回だけ攻撃側に返す（物理は対象外）
+        is_magic = s.kind in ("magic", "special") and s.power > 0
+        if t.reflect and is_magic:
+            t.reflect = False                      # 1回だけ反射（複数回攻撃は1回目だけ）
+            self.log("reflect", target=t.name, damage=dmg)
+            # 反射されたダメージは、攻撃したキャラだけが受ける
+            back_dealt = self._hit(u, dmg)
+            if back_dealt:
+                self.log("hit", target=u.name, damage=back_dealt, hp=u.hp)
+                if "absorb" in s.flags:            # 吸収の回復は、反射した側（シールドの持ち主）が得る
+                    heal = round(back_dealt * ABSORB_RATE * (ABSORB_CRIT_MULT if crit else 1.0))
+                    before = t.hp
+                    t.hp = min(t.hp_max, t.hp + heal)
+                    self.log("absorb", user=t.name, heal=t.hp - before, hp=t.hp)
+            if crit:
+                self.log("crit", skill=s.name, user=t.name)
+                # 反射した側（シールドの持ち主）がクリティカルを成功させたのと同じ処理
+                self._crit_effect(t, u, s)
+            return 0
+
         if crit:
             self.log("crit", skill=s.name, user=u.name)
         dealt = self._hit(t, dmg)
         if dealt:
             self.log("hit", target=t.name, damage=dealt, hp=t.hp)
+        if dealt and "absorb" in s.flags:
+            heal = round(dealt * ABSORB_RATE * (ABSORB_CRIT_MULT if crit else 1.0))
+            before = u.hp
+            u.hp = min(u.hp_max, u.hp + heal)
+            self.log("absorb", user=u.name, heal=u.hp - before, hp=u.hp)
         if crit:
             self._crit_effect(u, t, s)
         return dealt

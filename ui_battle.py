@@ -206,6 +206,13 @@ class Recruit:
                 IN_USE.discard(en["char_id"])
 
         if result is not None:
+            try:
+                self.storage.record_match(
+                    self.channel.guild.id, self.mode, result["winner"], result["reason"], result["turns"],
+                    [{"char_id": int(u.key), "owner_id": u.owner_id, "team": u.team, "left": u.left,
+                      "hp_end": u.hp, "hp_max": u.hp_max} for u in units])
+            except Exception:
+                traceback.print_exc()
             embed = result_embed(result, units, progress)
             if own:
                 await progress.send(embed=embed)     # 進行チャンネルにも結果を残す
@@ -586,6 +593,8 @@ class DiscordBattleIO:
                 buffs.append("鉄壁")
             if u.sheathe:
                 buffs.append("納刀（次の斬撃×1.5）")
+            if u.reflect:
+                buffs.append("反射")
             if u.threat:
                 buffs.append(f"脅威の命中率（×{2 ** u.threat}）")
             blocks.append(
