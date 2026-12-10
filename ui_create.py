@@ -112,6 +112,8 @@ def make_embed(sess: "Session", idx: int) -> discord.Embed:
     elif idx == 1:
         e.description = (f"残りポイント：**{d.remaining}** / {POINT_POOL}"
                          f"（各ステータスは初期値から最大+{STAT_BONUS_MAX}まで。使い切ると次へ進めます）")
+        if sess.edit_id:
+            e.description += "\n※特性・属性は変更できません。INTを下げてスキルが入らなくなる場合は保存できません"
         e.add_field(name="ステータス", value="\n".join(stat_line(d, k) for k in STAT_KEYS), inline=False)
     elif idx == 2:
         e.description = ("得意と苦手、弱点と耐性は、それぞれ別の属性にしてください\n"
@@ -154,6 +156,26 @@ async def go(sess: Session, i: discord.Interaction, idx: int):
         await sess.msg.edit(embed=emb, view=view)
     else:
         await i.response.edit_message(embed=emb, view=view)
+
+
+def menu_embed(sess: "Session") -> discord.Embed:
+    d = sess.d
+    e = discord.Embed(
+        title=f"⚙ キャラ編集：{d.name}",
+        description="ステータスとスキルは、いつでも変更できます。\n特性・属性は変更できません。",
+        color=COLOR,
+    )
+    e.add_field(name="ステータス", value="\n".join(stat_line(d, k) for k in STAT_KEYS), inline=False)
+    e.add_field(name=f"スキル（コスト {d.cost}/{d.cap}）", value=_skill_list(d), inline=False)
+    return e
+
+
+async def show_menu(sess: "Session", i: discord.Interaction, saved: str | None = None):
+    view = EditMenuView(sess)
+    if i.response.is_done():
+        await sess.msg.edit(content=saved, embed=menu_embed(sess), view=view)
+    else:
+        await i.response.edit_message(content=saved, embed=menu_embed(sess), view=view)
 
 
 async def _err(i: discord.Interaction, msg: str):
@@ -279,8 +301,16 @@ class StatView(discord.ui.View):
 
     @discord.ui.button(label="次へ", style=discord.ButtonStyle.success, row=1)
     async def nxt(self, i, b):
-        if self.s.d.remaining != 0:
-            return await _err(i, f"ポイントを使い切ってください（残り {self.s.d.remaining}）")
+        d = self.s.d
+        if d.remaining != 0:
+            return await _err(i, f"ポイントを使い切ってください（残り {d.remaining}）")
+        if self.s.edit_id:
+            if d.cost > d.cap:
+                return await _err(i, f"INTが下がるとコスト上限が {d.cap} になり、今のスキル（{d.cost}）が入りません。先にスキルを減らしてください")
+            if self.s.storage.get_owned(self.s.edit_id, self.s.user_id) is None:
+                return await _err(i, "このキャラは保存できません（持ち主が違います）")
+            self.s.storage.update(self.s.edit_id, d.to_record())
+            return await show_menu(self.s, i, saved="✅ ステータスを保存しました")
         await go(self.s, i, 2)
 
 
@@ -429,6 +459,27 @@ class ConfirmView(discord.ui.View):
 VIEWS = [NameView, StatView, ElemView, TraitView, SkillView, ConfirmView]
 
 
+class EditMenuView(discord.ui.View):
+    """スキル編集の最初の画面：ステータスかスキルを選ぶ"""
+
+    def __init__(self, sess: "Session"):
+        super().__init__(timeout=None)
+        self.s = sess
+
+    @discord.ui.button(label="ステータスを振り直す", style=discord.ButtonStyle.primary)
+    async def stat(self, i, b):
+        await go(self.s, i, 1)
+
+    @discord.ui.button(label="スキルを編集", style=discord.ButtonStyle.primary)
+    async def skill(self, i, b):
+        await go(self.s, i, SKILL_STEP)
+
+    @discord.ui.button(label="閉じる", style=discord.ButtonStyle.secondary)
+    async def close(self, i, b):
+        await i.response.edit_message(content="編集を終了しました", embed=None, view=None)
+        self.stop()
+
+
 # ---------- 本人専用チャンネル ----------
 async def ensure_work_channel(guild: discord.Guild, user: discord.Member, storage):
     """本人専用チャンネルを返す。なければ作る（本人とBotだけが見られる）。失敗時は None"""
@@ -472,4 +523,6 @@ async def start_create(i: discord.Interaction, storage):
 
 async def start_edit(i: discord.Interaction, storage, cid: int, record: dict):
     sess = Session(storage, i.user.id, i.channel, edit_id=cid, record=record)
-    await go(sess, i, SKILL_STEP)
+    if not i.response.is_done():
+        await i.response.defer()
+    sess.msg = await sess.channel.send(embed=menu_embed(sess), view=EditMenuView(sess))

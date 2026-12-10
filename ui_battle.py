@@ -342,7 +342,7 @@ class BattleSetupView(discord.ui.View):
         recruit = Recruit(self.storage, self.channel, i.user.id, self.size, self.mode, self.turns or None)
         await recruit.add_entry(i.user.id, self.char_id, 1)
         recruit.message = await self.channel.send(embed=recruit.embed(), view=recruit.view)
-        await i.response.send_message("✅ 募集を投稿しました！", ephemeral=True)
+        await i.response.send_message(f"✅ 募集を投稿しました！\n{recruit.message.jump_url}", ephemeral=True)
         self.stop()
 
 

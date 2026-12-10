@@ -2,14 +2,17 @@
 import discord
 
 from game.data import ELEMENT_CHOICES, skills_of_element
-from messages import SKILL_NOTES
+from messages import ELEMENT_NOTES, SKILL_NOTES
 
 COLOR = 0x9B59B6
 
 
 def build_embed(element: str) -> discord.Embed:
     skills = sorted(skills_of_element(element), key=lambda s: (-s.cost, s.name))
-    e = discord.Embed(title=f"📖 スキル図鑑：{element}", description=f"{len(skills)}種類", color=COLOR)
+    desc = f"{len(skills)}種類"
+    if element in ELEMENT_NOTES:
+        desc = f"**クリティカル時の効果**\n{ELEMENT_NOTES[element]}\n\n{desc}"
+    e = discord.Embed(title=f"📖 スキル図鑑：{element}", description=desc, color=COLOR)
     for s in skills:
         note = SKILL_NOTES.get(s.name, "")
         value = s.describe() + (f"\n{note}" if note else "")

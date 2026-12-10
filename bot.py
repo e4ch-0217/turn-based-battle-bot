@@ -158,7 +158,7 @@ async def setup_panels(i: discord.Interaction):
     )
 
 
-@bot.tree.command(name="スキル編集", description="自分のキャラのスキルを編集します（専用チャンネルで行う）")
+@bot.tree.command(name="スキル編集", description="自分のキャラのステータスとスキルを編集します（専用チャンネルで行う）")
 async def edit_skills(i: discord.Interaction):
     await i.response.defer(ephemeral=True)
     storage = i.client.storage
@@ -199,6 +199,16 @@ async def check_char(i: discord.Interaction):
 
     await i.followup.send(f"キャラ確認は {ch.mention} で行ってください", ephemeral=True)
     await ch.send("確認するキャラを選んでください", view=CharPick(chars, on_pick))
+
+
+@bot.tree.command(name="スキル図鑑", description="スキルの一覧を属性ごとに見ます（専用チャンネルで表示）")
+async def codex(i: discord.Interaction):
+    await i.response.defer(ephemeral=True)
+    ch = await ensure_work_channel(i.guild, i.user, i.client.storage)
+    if ch is None:
+        return await i.followup.send("専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+    await i.followup.send(f"スキル図鑑は {ch.mention} で見られます", ephemeral=True)
+    await ch.send("📖 スキル図鑑：属性を選んでください", view=CodexView())
 
 
 if __name__ == "__main__":
