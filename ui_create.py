@@ -516,6 +516,14 @@ class DeleteConfirmView(discord.ui.View):
         self.stop()
 
 
+async def point_to(i: discord.Interaction, ch: discord.TextChannel, text: str):
+    """専用チャンネルへの案内。すでにそのチャンネルにいるときは、案内を出さない"""
+    if i.channel_id == ch.id:
+        await i.delete_original_response()
+    else:
+        await i.followup.send(f"{text}：{ch.mention}", ephemeral=True)
+
+
 # ---------- 本人専用チャンネル ----------
 async def ensure_work_channel(guild: discord.Guild, user: discord.Member, storage):
     """本人専用チャンネルを返す。なければ作る（本人とBotだけが見られる）。失敗時は None"""
@@ -552,7 +560,7 @@ async def start_create(i: discord.Interaction, storage):
     if ch is None:
         return await i.followup.send(
             "専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
-    await i.followup.send(f"キャラクリは {ch.mention} で行ってください", ephemeral=True)
+    await point_to(i, ch, "キャラクリはこちらで行ってください")
     sess = Session(storage, i.user.id, ch)
     sess.msg = await ch.send(embed=make_embed(sess, 0), view=NameView(sess))
 

@@ -9,8 +9,8 @@ from config import VERSION
 from game.storage import Storage
 from ui_battle import IN_USE, CharPick, open_battle_setup
 from ui_admin import AdminCharView, ranking_embed
-from ui_codex import CodexView
-from ui_create import char_card, ensure_work_channel, start_create, start_edit
+from ui_codex import CODEX_CHANNEL_NAME, CodexPanelView, SelectView, codex_panel_embed
+from ui_create import char_card, ensure_work_channel, point_to, start_create, start_edit
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
@@ -98,6 +98,7 @@ class BattleBot(discord.Client):
     async def setup_hook(self):
         self.add_view(CreatePanel())
         self.add_view(BattlePanel())
+        self.add_view(CodexPanelView())
         if GUILD_ID:
             guild = discord.Object(id=int(GUILD_ID))
             self.tree.copy_global_to(guild=guild)
@@ -132,6 +133,20 @@ async def set_recruit(i: discord.Interaction):
     await i.response.send_message(f"✅ このチャンネルを募集チャンネルに設定しました（{i.channel.mention}）", ephemeral=True)
 
 
+async def ensure_codex_channel(guild: discord.Guild, category):
+    """スキル図鑑チャンネル（一般の人は読むだけ、操作はボタンと選択メニュー）"""
+    for ch in guild.text_channels:
+        if ch.name == CODEX_CHANNEL_NAME:
+            return ch
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(
+            view_channel=True, send_messages=False, read_message_history=True),
+        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True),
+    }
+    return await guild.create_text_channel(CODEX_CHANNEL_NAME, overwrites=overwrites,
+                                           category=category, reason="スキル図鑑")
+
+
 @bot.tree.command(name="パネル設置", description="キャラ作成・バトル開始のパネルを設置します")
 @app_commands.default_permissions(manage_guild=True)
 async def setup_panels(i: discord.Interaction):
@@ -160,6 +175,20 @@ async def setup_panels(i: discord.Interaction):
     )
 
 
+@bot.tree.command(name="図鑑設置", description="スキル図鑑チャンネルを作り、図鑑パネルを置きます（キャラ作成・募集とは別チャンネル）")
+@app_commands.default_permissions(manage_guild=True)
+async def setup_codex(i: discord.Interaction):
+    if not _is_manager(i):
+        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
+    await i.response.defer(ephemeral=True)
+    try:
+        codex_ch = await ensure_codex_channel(i.guild, i.channel.category)
+        await codex_ch.send(embed=codex_panel_embed(), view=CodexPanelView())
+        await i.followup.send(f"スキル図鑑を {codex_ch.mention} に置きました", ephemeral=True)
+    except discord.HTTPException:
+        await i.followup.send("スキル図鑑のチャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+
+
 @bot.tree.command(name="スキル編集", description="自分のキャラのステータスとスキルを編集します（専用チャンネルで行う）")
 async def edit_skills(i: discord.Interaction):
     await i.response.defer(ephemeral=True)
@@ -178,7 +207,7 @@ async def edit_skills(i: discord.Interaction):
             return await pick_i.response.edit_message(content="そのキャラは編集できません", view=None)
         await start_edit(pick_i, storage, cid, rec)
 
-    await i.followup.send(f"スキル編集は {ch.mention} で行ってください", ephemeral=True)
+    await point_to(i, ch, "スキル編集はこちらで行ってください")
     await ch.send("編集するキャラを選んでください", view=CharPick(chars, on_pick))
 
 
@@ -199,7 +228,7 @@ async def check_char(i: discord.Interaction):
             return await pick_i.response.edit_message(content="そのキャラは見られません", view=None)
         await pick_i.response.edit_message(content=None, embed=char_card(rec), view=None)
 
-    await i.followup.send(f"キャラ確認は {ch.mention} で行ってください", ephemeral=True)
+    await point_to(i, ch, "キャラ確認はこちらで行ってください")
     await ch.send("確認するキャラを選んでください", view=CharPick(chars, on_pick))
 
 
@@ -209,8 +238,8 @@ async def codex(i: discord.Interaction):
     ch = await ensure_work_channel(i.guild, i.user, i.client.storage)
     if ch is None:
         return await i.followup.send("専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
-    await i.followup.send(f"スキル図鑑は {ch.mention} で見られます", ephemeral=True)
-    await ch.send("📖 スキル図鑑：属性を選んでください", view=CodexView())
+    await point_to(i, ch, "スキル図鑑はこちらで見られます")
+    await ch.send("📖 スキル図鑑：属性を選んでください", view=SelectView())
 
 
 @bot.tree.command(name="勝率ランキング", description="このサーバーのキャラ別勝率（5試合以上）を見ます（管理者用）")

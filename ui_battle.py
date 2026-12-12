@@ -135,8 +135,8 @@ class Recruit:
     async def request_join(self, i: discord.Interaction, team: int):
         if self.closed:
             return await _err(i, "この募集は終了しています")
-        if any(e["user_id"] == i.user.id for e in self.entries):
-            return await _err(i, "すでに参加しています（1人1パーティまで）")
+        if any(e["user_id"] == i.user.id and e["team"] != team for e in self.entries):
+            return await _err(i, "チーム1とチーム2は掛け持ちできません（参加中のチームに入れてください）")
         if len(self.team_members(team)) >= self.size:
             return await _err(i, "そのパーティは満員です")
         chars = [(cid, rec) for cid, rec in self.storage.list_by_owner(i.user.id) if cid not in IN_USE]
@@ -150,8 +150,8 @@ class Recruit:
             if self.storage.get_owned(cid, i.user.id) is None:
                 return await i.response.edit_message(content="そのキャラは参加できません（持ち主が違います）", view=None)
             if (self.closed or cid in IN_USE or len(self.team_members(team)) >= self.size
-                    or any(e["user_id"] == i.user.id for e in self.entries)):
-                return await i.response.edit_message(content="参加できませんでした（満員・使用中など）", view=None)
+                    or any(e["user_id"] == i.user.id and e["team"] != team for e in self.entries)):
+                return await i.response.edit_message(content="参加できませんでした（満員・使用中・掛け持ちなど）", view=None)
             await self.add_entry(i.user.id, cid, team)
             await i.response.edit_message(content="✅ 参加しました！", view=None)
             await self.refresh()
@@ -382,14 +382,15 @@ async def open_battle_setup(i: discord.Interaction, storage, channel):
 
 # ---------- 行動の埋め込み（ターンごとに送り直す） ----------
 class LeaveConfirm(discord.ui.View):
-    def __init__(self, io: "DiscordBattleIO", unit: Unit):
+    def __init__(self, io: "DiscordBattleIO", units: list):
         super().__init__(timeout=60)
         self.io = io
-        self.unit = unit
+        self.units = units
 
     @discord.ui.button(label=M["btn_leave_yes"], style=discord.ButtonStyle.danger)
     async def yes(self, i: discord.Interaction, b):
-        await self.io.leave(self.unit)
+        for u in self.units:
+            await self.io.leave(u)
         await i.response.edit_message(content="退場しました", view=None)
         self.stop()
 
@@ -425,7 +426,8 @@ class TurnPrompt(discord.ui.View):
             return await _err(i, "この試合の参加者ではありません")
         if self.io.battle is None or self.io.battle.ended():
             return await _err(i, "試合は終了しています")
-        await i.response.send_message(M["leave_confirm"], view=LeaveConfirm(self.io, mine[0]), ephemeral=True)
+        text = f"{M['leave_confirm']}\n（あなたのキャラ{len(mine)}体が全員退場します）"
+        await i.response.send_message(text, view=LeaveConfirm(self.io, mine), ephemeral=True)
 
 
 class PickTargetView(discord.ui.View):

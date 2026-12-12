@@ -54,6 +54,7 @@ MAGIC_NAMES = {
 }
 
 SCOPE_TEXT = {"enemy_one": "単体", "enemy_all": "全体", "ally_one": "味方単体", "ally_all": "味方全体", "self": "自分", "none": ""}
+ACTION_TEXT = {"enemy_one": "単体攻撃", "enemy_all": "全体攻撃", "ally_one": "味方単体補助", "ally_all": "味方全体補助", "self": "自分補助", "none": ""}
 
 
 @dataclass(frozen=True)
@@ -70,9 +71,16 @@ class Skill:
     flags: frozenset = frozenset()
 
     def describe(self) -> str:
-        tier = f"{self.tier}・" if self.tier else ""
-        uses = "無制限" if self.uses is None else f"{self.uses}回"
-        return f"{tier}{SCOPE_TEXT[self.scope]}・コスト{self.cost}・{uses}"
+        """例：究極ダメージ・単体攻撃・デッキコスト10・1回使用可能"""
+        action = ACTION_TEXT[self.scope]
+        if self.tier and self.power > 0:
+            head = f"{self.tier}ダメージ・"
+        elif self.tier:
+            head = f"{self.tier}・"
+        else:
+            head = ""
+        uses = "無制限使用可能" if self.uses is None else f"{self.uses}回使用可能"
+        return f"{head}{action}・デッキコスト{self.cost}・{uses}"
 
 
 def _build_skills() -> dict:
