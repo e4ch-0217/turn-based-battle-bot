@@ -6,6 +6,7 @@ import traceback
 import discord
 
 from config import (
+    SHEATHE_MULT,
     ALTERNATING_INPUT_SEC, CHANNEL_CLOSE_DELAY_SEC, RECRUIT_TIMEOUT_SEC,
     SIMULTANEOUS_INPUT_SEC,
 )
@@ -196,7 +197,8 @@ class Recruit:
         io.battle = battle
         result = None
         try:
-            await io.say(text("battle_start", mode=MODE_NAMES[self.mode]))
+            mentions = " ".join(dict.fromkeys(f"<@{u.owner_id}>" for u in units))
+            await io.say(f"{mentions}\n{text('battle_start', mode=MODE_NAMES[self.mode])}")
             result = await battle.run()
         except Exception:
             traceback.print_exc()
@@ -512,7 +514,9 @@ class OwnerMenu(discord.ui.View):
         self.add_item(btn)
 
     def _enemies(self) -> list:
-        return [x for x in self.io.units if x.team != self.unit.team and x.alive]
+        enemies = [x for x in self.io.units if x.team != self.unit.team and x.alive]
+        taunted = [x for x in enemies if x.taunt > 0]
+        return taunted or enemies        # 挑発中の敵がいれば、その敵しか選べない
 
     def _allies(self) -> list:
         return [x for x in self.io.units if x.team == self.unit.team and x.alive]
@@ -589,23 +593,45 @@ class DiscordBattleIO:
             if u.left:
                 blocks.append(f"**{u.name}**　退場")
                 continue
-            debuffs = [t for t in u.status_tags() if t.startswith(("火傷", "麻痺", "裂傷", "睡眠", "硬直"))]
+            lines = [f"**{u.name}**　HP:{u.hp}/{u.hp_max}", f"得意属性：{u.good}"]
+            ailments = []
+            if u.burn:
+                ailments.append(f"火傷×{u.burn}")
+            if u.slash:
+                ailments.append("裂傷")
+            if u.sleep:
+                ailments.append(f"睡眠（残り{u.sleep_turns - 1}ターン）")
+            if u.paralysis:
+                ailments.append(f"麻痺（残り{u.paralysis}ターン）")
+            if u.stun:
+                ailments.append("硬直（残り1ターン）")
+            if u.taunt:
+                ailments.append(f"挑発（残り{u.taunt - 1}ターン）")
+            if u.shackle:
+                ailments.append(f"足枷（残り{u.shackle - 1}ターン）")
+            if u.betray:
+                ailments.append(f"背信（残り{u.betray - 1}ターン）")
+            if ailments:
+                lines.append("状態異常：" + "・".join(ailments))
+            debuffs = []
+            if u.slow:
+                debuffs.append("鈍足")
+            if debuffs:
+                lines.append("デバフ：" + "・".join(debuffs))
             buffs = []
             if u.tekkeki:
                 buffs.append("鉄壁")
             if u.sheathe:
-                buffs.append("納刀（次の斬撃×1.5）")
+                buffs.append(f"納刀（次の斬撃×{SHEATHE_MULT}）")
             if u.reflect:
                 buffs.append("反射")
             if u.threat:
                 buffs.append(f"脅威の命中率（×{2 ** u.threat}）")
-            blocks.append(
-                f"**{u.name}**　HP:{u.hp}/{u.hp_max}\n"
-                f"得意属性：{u.good}\n"
-                f"状態異常：{'・'.join(debuffs) or 'なし'}\n"
-                f"バフ：{'・'.join(buffs) or 'なし'}\n"
-                f"デバフ：{'・'.join(debuffs) or 'なし'}"
-            )
+            if u.guardian:
+                buffs.append("守護者の覚悟")
+            if buffs:
+                lines.append("バフ：" + "・".join(buffs))
+            blocks.append("\n".join(lines))
         return "\n\n".join(blocks)
 
     def _embed(self, turn: int, suffix: str = "") -> discord.Embed:

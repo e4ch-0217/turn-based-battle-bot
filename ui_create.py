@@ -5,7 +5,7 @@ import discord
 
 from ui_battle import IN_USE
 from game.data import (
-    ALL_ELEMENTS, ELEMENT_CHOICES, MAX_SKILLS, POINT_POOL, SKILLS, STAT_BONUS_MAX,
+    ALL_ELEMENTS, ELEMENT_CHOICES, MAX_SKILLS, POINT_POOL, SKILLS, STAT_BONUS_MAX, hp_of,
     STAT_INIT, STAT_KEYS, STAT_LABELS, cost_cap, skills_of_element,
 )
 
@@ -78,14 +78,14 @@ def stat_line(d: "Draft", k: str) -> str:
     v = d.stats[k]
     bonus = v - STAT_INIT[k]
     plus = f" [＋{bonus}]" if bonus > 0 else ""
-    extra = f"（実数 HP{v * 5}）" if k == "HP" else ""
+    extra = f"（実数 HP{hp_of(d.stats)}）" if k == "HP" else ""
     return f"{STAT_LABELS[k]}：**{v}**{plus}{stat_tag(k, v)}{extra}"
 
 
 def summary_block(d: "Draft") -> str:
     return "\n".join([
         f"名前：{d.name or '-'}",
-        f"HP：{d.stats['HP'] * 5}",
+        f"HP：{hp_of(d.stats)}",
         f"属性：得意 {d.good or '-'}／苦手 {d.bad or '-'}／弱点 {d.weak or '-'}／耐性 {d.resist or '-'}",
         f"スキル：{len(d.skills)}個（コスト {d.cost}/{d.cap}）",
     ])
@@ -99,7 +99,7 @@ def char_card(rec: dict) -> discord.Embed:
     """キャラの内容を見る画面（/キャラ確認）"""
     d = Draft(rec)
     e = discord.Embed(title=f"🧾 {d.name}", color=COLOR)
-    e.add_field(name="HP", value=str(d.stats["HP"] * 5), inline=True)
+    e.add_field(name="HP", value=str(hp_of(d.stats)), inline=True)
     e.add_field(name="ステータス", value="\n".join(stat_line(d, k) for k in STAT_KEYS), inline=False)
     e.add_field(name="属性", value=f"得意 {d.good} ／ 苦手 {d.bad}\n弱点 {d.weak} ／ 耐性 {d.resist}", inline=False)
     e.add_field(name=f"スキル（コスト {d.cost}/{d.cap}）", value=_skill_list(d), inline=False)
@@ -139,7 +139,7 @@ def make_embed(sess: "Session", idx: int) -> discord.Embed:
     else:
         e.description = "内容を確認して「保存する」を押してください"
         e.add_field(name="名前", value=d.name or "-", inline=True)
-        e.add_field(name="HP", value=str(d.stats["HP"] * 5), inline=True)
+        e.add_field(name="HP", value=str(hp_of(d.stats)), inline=True)
         e.add_field(name="ステータス", value=" / ".join(f"{k} {d.stats[k]}" for k in STAT_KEYS), inline=False)
         e.add_field(name="属性", value=f"得意 {d.good} ／ 苦手 {d.bad}\n弱点 {d.weak} ／ 耐性 {d.resist}", inline=False)
         e.add_field(name=f"スキル（コスト {d.cost}/{d.cap}）", value=_skill_list(d), inline=False)
@@ -278,32 +278,53 @@ class StatView(discord.ui.View):
         self.s.d.sel_stat = self.sel.values[0]
         await go(self.s, i, 1)
 
-    @discord.ui.button(label="＋1", style=discord.ButtonStyle.primary, row=1)
-    async def plus(self, i, b):
+    async def _adjust(self, i: discord.Interaction, delta: int):
+        """選んでいるステータスを増減する（残りポイント・上限・初期値の範囲で、動ける分だけ動く）"""
         d = self.s.d
         k = d.sel_stat
-        if d.remaining <= 0:
-            return await _err(i, "残りポイントがありません")
-        if not d.can_raise(k):
-            return await _err(i, f"{k} は上限です")
-        d.stats[k] += 1
+        cur = d.stats[k]
+        if delta > 0:
+            room = min(delta, d.remaining, STAT_INIT[k] + STAT_BONUS_MAX - cur)
+            if room <= 0:
+                return await _err(i, "残りポイントがないか、上限に達しています")
+            d.stats[k] += room
+        else:
+            room = min(-delta, cur - STAT_INIT[k])
+            if room <= 0:
+                return await _err(i, f"{k} は初期値より下げられません")
+            d.stats[k] -= room
         await go(self.s, i, 1)
+
+    @discord.ui.button(label="－5", style=discord.ButtonStyle.secondary, row=1)
+    async def m5(self, i, b):
+        await self._adjust(i, -5)
+
+    @discord.ui.button(label="－2", style=discord.ButtonStyle.secondary, row=1)
+    async def m2(self, i, b):
+        await self._adjust(i, -2)
 
     @discord.ui.button(label="－1", style=discord.ButtonStyle.secondary, row=1)
-    async def minus(self, i, b):
-        d = self.s.d
-        k = d.sel_stat
-        if d.stats[k] <= STAT_INIT[k]:
-            return await _err(i, f"{k} は初期値より下げられません")
-        d.stats[k] -= 1
-        await go(self.s, i, 1)
+    async def m1(self, i, b):
+        await self._adjust(i, -1)
 
-    @discord.ui.button(label="おまかせ", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(label="＋1", style=discord.ButtonStyle.primary, row=1)
+    async def p1(self, i, b):
+        await self._adjust(i, 1)
+
+    @discord.ui.button(label="＋2", style=discord.ButtonStyle.primary, row=1)
+    async def p2(self, i, b):
+        await self._adjust(i, 2)
+
+    @discord.ui.button(label="＋5", style=discord.ButtonStyle.primary, row=2)
+    async def p5(self, i, b):
+        await self._adjust(i, 5)
+
+    @discord.ui.button(label="おまかせ", style=discord.ButtonStyle.secondary, row=2)
     async def auto(self, i, b):
         auto_stats(self.s.d)
         await go(self.s, i, 1)
 
-    @discord.ui.button(label="次へ", style=discord.ButtonStyle.success, row=1)
+    @discord.ui.button(label="次へ", style=discord.ButtonStyle.success, row=2)
     async def nxt(self, i, b):
         d = self.s.d
         if d.remaining != 0 and not self.s.edit_id:

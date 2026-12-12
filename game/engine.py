@@ -8,10 +8,11 @@ from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
 from config import (
+    SHEATHE_MULT,
     BURN_DAMAGE, CRIT_MULT, KNIFE_SLASH_CHANCE, LOG_LINE_DELAY_SEC, LOG_ROUND_DELAY_SEC,
     PARALYSIS_CHANCE, PARALYSIS_TURNS, SHOOT_CRIT_MULT, STOP_CHANCE,
 )
-from game.data import POWER_SINGLE
+from game.data import POWER_SINGLE, hp_of
 from messages import text
 
 TACKLE_CHARGED_POWER = POWER_SINGLE["大"]
@@ -61,9 +62,15 @@ class Unit:
     pending_extra: bool = False
     reflect: bool = False         # ディバイン・シールド：次の魔法攻撃を1回反射
     left: bool = False            # 退場済み（以後は敵の対象にもならず、行動もしない）
+    taunt: int = 0                # 挑発（期限付き）：被ダメ+10%、敵の攻撃先が自分になる
+    shackle: int = 0              # 足枷（期限付き）：AGIが0
+    betray: int = 0               # 背信（期限付き）：祝福属性のスキルが使えない
+    sleep_turns: int = 0          # 睡眠の残り（期限付き）
+    slow: bool = False            # 鈍足（デバフ・永続）：AGI−3、重複しない
+    guardian: bool = False        # 守護者の覚悟（バフ）：与ダメ−2.5%、被ダメ−5%
 
     def __post_init__(self):
-        self.hp_max = self.stats["HP"] * 5
+        self.hp_max = hp_of(self.stats)
         self.hp = self.hp_max
         self.uses = {s.name: s.uses for s in self.skills}
 
@@ -72,7 +79,14 @@ class Unit:
         return self.hp > 0 and not self.left
 
     def statused(self) -> bool:
-        return bool(self.burn or self.sleep or self.paralysis or self.stun or self.slash)
+        return bool(self.burn or self.sleep or self.paralysis or self.stun or self.slash
+                    or self.taunt or self.shackle or self.betray)
+
+    def effective_agi(self) -> int:
+        if self.shackle:
+            return 0
+        base = self.stats["AGI"] - (3 if self.slow else 0)
+        return max(0, base)
 
     def status_tags(self) -> list[str]:
         tags = []
@@ -100,6 +114,8 @@ class Unit:
         left = self.uses[skill.name]
         if left is not None and left <= 0:
             return False
+        if self.betray and skill.element == "祝福":
+            return False          # 背信：祝福属性のスキルが使えない
         if "charge" in skill.flags and self.statused():
             return False          # 状態異常時の飛び蹴りは使用不可
         return True
@@ -192,6 +208,14 @@ class Battle:
             for u in self.units:          # 麻痺はラウンドごとに減少
                 if u.paralysis:
                     u.paralysis -= 1
+                # 期限付きの状態異常は、ラウンドの終わりに1ずつ減る
+                for attr in ("taunt", "shackle", "betray"):
+                    if getattr(u, attr):
+                        setattr(u, attr, getattr(u, attr) - 1)
+                if u.sleep_turns:
+                    u.sleep_turns -= 1
+                    if u.sleep_turns == 0:
+                        u.sleep = False
 
             self.prev_summary = self.round_summary
             self.round_summary = []
@@ -201,7 +225,7 @@ class Battle:
     def _order_key(self, u: Unit, preset: Optional[dict]):
         a = preset.get(u.key) if preset else None
         first = 0 if (a is not None and a.skill is not None and "first" in a.skill.flags) else 1
-        return (first, -u.stats["AGI"], -u.stats["LUK"], random.random())
+        return (first, -u.effective_agi(), -u.stats["LUK"], random.random())
 
     async def _take_turn(self, u: Unit, preset: Optional[dict]):
         if u.sleep:
@@ -255,7 +279,7 @@ class Battle:
             target = await self.io.pick_target(who, enemies)
             if target is None or target not in enemies:
                 target = random.choice(enemies)     # 時間切れはランダム
-            target.sleep = True
+            self._set_sleep(target)
             self.log("apply_sleep", target=target.name)
             await self.flush()
 
@@ -284,6 +308,10 @@ class Battle:
             self.summarize(f"{u.name}：助走")
             return
 
+        if s.scope == "enemy_one":
+            taunted = [e for e in self.units if e.team != u.team and e.alive and e.taunt > 0]
+            if taunted and (action.target is None or action.target not in taunted):
+                action = Action(skill=action.skill, target=taunted[0], charge=action.charge)
         if s.scope in ("enemy_one", "ally_one") and (action.target is None or not action.target.alive):
             self.log("miss_target", skill=s.name, user=u.name)
             self.summarize(f"{u.name}：{s.name}（不発）")
@@ -309,8 +337,27 @@ class Battle:
             self.log("reflect_gain", user=u.name)
         elif s.name == "夢魔":
             for t in targets:
-                t.sleep = True
+                self._set_sleep(t)
                 self.log("apply_sleep", target=t.name)
+        elif s.name == "ビーコンレイ":
+            t = targets[0]
+            self._set_timed(t, "taunt", 2)
+            self.log("apply_taunt", target=t.name)
+            if t is u:
+                u.guardian = True
+                self.log("guardian_gain", user=u.name)
+        elif s.name in ("トラバサミ", "群衆縛鎖"):
+            for t in targets:
+                self._set_timed(t, "shackle", 1)
+                self.log("apply_shackle", target=t.name)
+        elif s.name == "教唆":
+            for t in targets:
+                self._set_timed(t, "betray", 1)
+                self.log("apply_betray", target=t.name)
+        elif s.name == "泥沼":
+            for t in targets:
+                t.slow = True
+                self.log("apply_slow", target=t.name)
         elif "knife" in s.flags:
             for t in targets:
                 if random.random() < KNIFE_SLASH_CHANCE:
@@ -378,9 +425,15 @@ class Battle:
             if t.slash:
                 mult *= 1.5
             if u.sheathe:
-                mult *= 1.5
+                mult *= SHEATHE_MULT
                 u.sheathe = False
 
+        if t.taunt:
+            mult *= 1.1                       # 挑発中は被ダメージ+10%
+        if u.guardian:
+            mult *= 0.975                     # 守護者の覚悟：与ダメ−2.5%
+        if t.guardian:
+            mult *= 0.95                      # 守護者の覚悟：被ダメ−5%
         dmg = max(1, round(base * atk * dfn * el_a * el_d * mult))
 
         # 反射：魔法攻撃（基礎・吸収）を、1回だけ攻撃側に返す（物理は対象外）
@@ -432,11 +485,24 @@ class Battle:
         t.sleep = False
 
     def _cleanse(self, t: Unit):
+        """状態異常を全部消す（デバフの鈍足は消さない）"""
         t.burn = 0
         t.sleep = False
+        t.sleep_turns = 0
         t.paralysis = 0
         t.stun = 0
         t.slash = False
+        t.taunt = 0
+        t.shackle = 0
+        t.betray = 0
+
+    def _set_timed(self, t: Unit, attr: str, turns: int):
+        """期限付きの状態異常。ラウンド中に付けたとき、そのラウンドの終わりも1回含めて、turns ラウンド続く"""
+        setattr(t, attr, turns + 1)
+
+    def _set_sleep(self, t: Unit):
+        t.sleep = True
+        t.sleep_turns = 3 + 1
 
     def _crit_effect(self, u: Unit, t: Unit, s):
         """属性ごとのクリティカル時効果（仕様書 v2.3）"""

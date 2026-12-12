@@ -6,7 +6,7 @@ from messages import ELEMENT_NOTES, PHYS_CONCEPT, PHYS_INTRO, PHYS_TRAITS, SKILL
 from game.data import PHYS_ELEMENTS
 
 COLOR = 0x9B59B6
-CODEX_CHANNEL_NAME = "スキル図鑑"
+CODEX_CHANNEL_NAME = "バトルバイブル"
 
 
 PHYS_LABEL = {"打撃": "打撃(物理)", "斬撃": "斬撃(物理)", "射撃": "射撃(物理)"}
@@ -33,7 +33,7 @@ def build_embed(element: str) -> discord.Embed:
     skills = sorted(skills_of_element(element), key=lambda s: (-s.cost, s.name))
     is_phys = element in PHYS_ELEMENTS
     label = f"{element}(物理)" if is_phys else element
-    e = discord.Embed(title=f"📖 スキル図鑑：{label}", color=COLOR)
+    e = discord.Embed(title=f"📖 バトルバイブル：{label}", color=COLOR)
     parts = []
     if is_phys:
         parts.append(f"*{PHYS_CONCEPT.get(element, '')}*")
@@ -58,7 +58,7 @@ def build_embed(element: str) -> discord.Embed:
 
 def codex_panel_embed() -> discord.Embed:
     return discord.Embed(
-        title="📖 スキル図鑑",
+        title="📖 バトルバイブル",
         description="属性を選ぶと、技の一覧が出ます。\n（見られるのはあなただけです）",
         color=COLOR,
     )

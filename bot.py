@@ -6,6 +6,7 @@ from discord import app_commands
 from dotenv import load_dotenv
 
 from config import VERSION
+from messages import RULES_BODY, RULES_TITLE
 from game.storage import Storage
 from ui_battle import IN_USE, CharPick, open_battle_setup
 from ui_admin import AdminCharView, ranking_embed
@@ -144,7 +145,7 @@ async def ensure_codex_channel(guild: discord.Guild, category):
         guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True),
     }
     return await guild.create_text_channel(CODEX_CHANNEL_NAME, overwrites=overwrites,
-                                           category=category, reason="スキル図鑑")
+                                           category=category, reason="バトルバイブル")
 
 
 @bot.tree.command(name="パネル設置", description="キャラ作成・バトル開始のパネルを設置します")
@@ -175,7 +176,34 @@ async def setup_panels(i: discord.Interaction):
     )
 
 
-@bot.tree.command(name="図鑑設置", description="スキル図鑑チャンネルを作り、図鑑パネルを置きます（キャラ作成・募集とは別チャンネル）")
+async def ensure_rules_channel(guild: discord.Guild, category):
+    """ルールのチャンネル（一般の人は読むだけ）"""
+    for ch in guild.text_channels:
+        if ch.name == "ルール":
+            return ch
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(
+            view_channel=True, send_messages=False, read_message_history=True),
+        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True),
+    }
+    return await guild.create_text_channel("ルール", overwrites=overwrites, category=category, reason="ルール")
+
+
+@bot.tree.command(name="ルール設置", description="ルールのチャンネルを作り、ルールのパネルを置きます（管理者用）")
+@app_commands.default_permissions(manage_guild=True)
+async def rules_setup(i: discord.Interaction):
+    if not _is_manager(i):
+        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
+    await i.response.defer(ephemeral=True)
+    try:
+        ch = await ensure_rules_channel(i.guild, i.channel.category)
+        await ch.send(embed=discord.Embed(title=RULES_TITLE, description=RULES_BODY, color=0xF1C40F))
+        await i.followup.send(f"ルールを {ch.mention} に置きました", ephemeral=True)
+    except discord.HTTPException:
+        await i.followup.send("ルールのチャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+
+
+@bot.tree.command(name="バイブル設置", description="バトルバイブルのチャンネルを作り、パネルを置きます（キャラ作成・募集とは別チャンネル）")
 @app_commands.default_permissions(manage_guild=True)
 async def setup_codex(i: discord.Interaction):
     if not _is_manager(i):
@@ -184,7 +212,7 @@ async def setup_codex(i: discord.Interaction):
     try:
         codex_ch = await ensure_codex_channel(i.guild, i.channel.category)
         await codex_ch.send(embed=codex_panel_embed(), view=CodexPanelView())
-        await i.followup.send(f"スキル図鑑を {codex_ch.mention} に置きました", ephemeral=True)
+        await i.followup.send(f"バトルバイブルを {codex_ch.mention} に置きました", ephemeral=True)
     except discord.HTTPException:
         await i.followup.send("スキル図鑑のチャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
 
@@ -232,14 +260,14 @@ async def check_char(i: discord.Interaction):
     await ch.send("確認するキャラを選んでください", view=CharPick(chars, on_pick))
 
 
-@bot.tree.command(name="スキル図鑑", description="スキルの一覧を属性ごとに見ます（専用チャンネルで表示）")
+@bot.tree.command(name="バトルバイブル", description="バトルバイブルを属性ごとに見ます（専用チャンネルで表示）")
 async def codex(i: discord.Interaction):
     await i.response.defer(ephemeral=True)
     ch = await ensure_work_channel(i.guild, i.user, i.client.storage)
     if ch is None:
         return await i.followup.send("専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
-    await point_to(i, ch, "スキル図鑑はこちらで見られます")
-    await ch.send("📖 スキル図鑑：属性を選んでください", view=SelectView())
+    await point_to(i, ch, "バトルバイブルはこちらで見られます")
+    await ch.send("📖 バトルバイブル：属性を選んでください", view=SelectView())
 
 
 @bot.tree.command(name="勝率ランキング", description="このサーバーのキャラ別勝率（5試合以上）を見ます（管理者用）")

@@ -24,6 +24,12 @@ STAT_LABELS = {
 STAT_INIT = {k: 10 for k in STAT_KEYS}
 STAT_INIT["HP"] = 24            # HPステータス初期値 → 実数値120（HP = ステータス × 5）
 STAT_BONUS_MAX = 10             # 初期値から+10まで
+HP_BASE_BONUS = 30              # 基本HP（全キャラ共通の上乗せ）
+
+
+def hp_of(stats: dict) -> int:
+    """実数のHP：HPステータス × 5 ＋ 基本HP"""
+    return stats["HP"] * 5 + HP_BASE_BONUS
 POINT_POOL = 30                 # 振り分け合計ポイント
 MAX_SKILLS = 5                  # スキル構成の上限数
 
@@ -117,13 +123,19 @@ def _build_skills() -> dict:
     add(Skill("パワースラッシュ", "phys", "斬撃", "中", "enemy_one", 2, 5, POWER_SINGLE["中"]))
     add(Skill("フルパワースラッシュ", "phys", "斬撃", "大", "enemy_one", 4, 1, POWER_SINGLE["大"],
               flags=F({"stop_chance"})))
-    add(Skill("納刀", "phys", "斬撃", "", "self", 2, 2, 0, flags=F({"sheathe"})))
+    add(Skill("納刀", "phys", "斬撃", "", "self", 4, 3, 0, flags=F({"sheathe"})))
 
     # 特殊魔法（祝福・呪怨）
     add(Skill("浄化", "special", "祝福", "", "ally_all", 3, 2))
     add(Skill("守護", "special", "祝福", "", "self", 4, 3))
     add(Skill("ディバイン・シールド", "special", "祝福", "", "self", 5, 2, flags=F({"reflect"})))
-    add(Skill("夢魔", "special", "呪怨", "", "enemy_one", 3, 2))
+    add(Skill("夢魔", "special", "呪怨", "", "enemy_one", 5, 2))
+    # 挑発・足枷・背信・鈍足（仕様 0.8.0）
+    add(Skill("ビーコンレイ", "special", "祝福", "", "ally_one", 3, 5))
+    add(Skill("トラバサミ", "special", "呪怨", "", "enemy_one", 3, 3))
+    add(Skill("群衆縛鎖", "special", "呪怨", "", "enemy_all", 5, 1))
+    add(Skill("教唆", "special", "呪怨", "", "enemy_one", 0, 1))
+    add(Skill("泥沼", "special", "呪怨", "", "enemy_one", 3, 4))
     # 吸収（特殊魔法）：与えたダメージの25%を回復（クリティカル時200%）
     add(Skill("極小アブソーブ", "special", "吸収", "極小", "enemy_one", 3, None, POWER_SINGLE["極小"], flags=F({"absorb"})))
     add(Skill("メガアブソーブ", "special", "吸収", "小", "enemy_one", 4, 4, POWER_SINGLE["小"], flags=F({"absorb"})))
