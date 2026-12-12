@@ -1,4 +1,5 @@
 """エントリーポイント：パネル設置・スラッシュコマンド（複数サーバー対応）"""
+import asyncio
 import os
 
 import discord
@@ -10,8 +11,9 @@ from messages import RULES_BODY, RULES_TITLE
 from game.storage import Storage
 from ui_battle import IN_USE, CharPick, open_battle_setup
 from ui_admin import AdminCharView, ranking_embed
-from ui_codex import CODEX_CHANNEL_NAME, CodexPanelView, SelectView, codex_panel_embed
-from ui_create import char_card, ensure_work_channel, point_to, start_create, start_edit
+from ui_codex import CODEX_CHANNEL_NAME, BibleRootView, codex_panel_embed
+from ui_create import char_card, ensure_work_channel, idle_loop, point_to, start_create, start_edit
+from ephemeral import send_ephemeral
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
@@ -41,9 +43,8 @@ class BattlePanel(discord.ui.View):
         ch_id = i.client.storage.get_recruit_channel(i.guild_id) if i.guild_id else None
         channel = i.client.get_channel(ch_id) if ch_id else None
         if channel is None:
-            return await i.response.send_message(
-                "このサーバーの募集チャンネルが未設定です。管理者が募集に使うチャンネルで "
-                "`/募集チャンネル設定` を実行してください", ephemeral=True)
+            return await send_ephemeral(i, "このサーバーの募集チャンネルが未設定です。管理者が募集に使うチャンネルで "
+                "`/募集チャンネル設定` を実行してください")
         await open_battle_setup(i, i.client.storage, channel)
 
 
@@ -99,7 +100,8 @@ class BattleBot(discord.Client):
     async def setup_hook(self):
         self.add_view(CreatePanel())
         self.add_view(BattlePanel())
-        self.add_view(CodexPanelView())
+        self.add_view(BibleRootView())
+        asyncio.create_task(idle_loop())
         if GUILD_ID:
             guild = discord.Object(id=int(GUILD_ID))
             self.tree.copy_global_to(guild=guild)
@@ -127,11 +129,11 @@ def _is_manager(i: discord.Interaction) -> bool:
 @app_commands.default_permissions(manage_guild=True)
 async def set_recruit(i: discord.Interaction):
     if i.guild_id is None:
-        return await i.response.send_message("サーバー内で実行してください", ephemeral=True)
+        return await send_ephemeral(i, "サーバー内で実行してください")
     if not _is_manager(i):
-        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
+        return await send_ephemeral(i, "サーバー管理の権限が必要です")
     i.client.storage.set_recruit_channel(i.guild_id, i.channel_id)
-    await i.response.send_message(f"✅ このチャンネルを募集チャンネルに設定しました（{i.channel.mention}）", ephemeral=True)
+    await send_ephemeral(i, f"✅ このチャンネルを募集チャンネルに設定しました（{i.channel.mention}）")
 
 
 async def ensure_codex_channel(guild: discord.Guild, category):
@@ -152,12 +154,12 @@ async def ensure_codex_channel(guild: discord.Guild, category):
 @app_commands.default_permissions(manage_guild=True)
 async def setup_panels(i: discord.Interaction):
     if not _is_manager(i):
-        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
+        return await send_ephemeral(i, "サーバー管理の権限が必要です")
     if i.guild_id and i.client.storage.get_recruit_channel(i.guild_id) is None:
         note = "\n⚠ 募集チャンネルが未設定です。`/募集チャンネル設定` を先に実行してください。"
     else:
         note = ""
-    await i.response.send_message("パネルを設置します" + note, ephemeral=True)
+    await send_ephemeral(i, "パネルを設置します" + note)
     await i.channel.send(
         embed=discord.Embed(
             title="🧑‍🎨 キャラ作成",
@@ -193,28 +195,28 @@ async def ensure_rules_channel(guild: discord.Guild, category):
 @app_commands.default_permissions(manage_guild=True)
 async def rules_setup(i: discord.Interaction):
     if not _is_manager(i):
-        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
+        return await send_ephemeral(i, "サーバー管理の権限が必要です")
     await i.response.defer(ephemeral=True)
     try:
         ch = await ensure_rules_channel(i.guild, i.channel.category)
         await ch.send(embed=discord.Embed(title=RULES_TITLE, description=RULES_BODY, color=0xF1C40F))
-        await i.followup.send(f"ルールを {ch.mention} に置きました", ephemeral=True)
+        await send_ephemeral(i, f"ルールを {ch.mention} に置きました")
     except discord.HTTPException:
-        await i.followup.send("ルールのチャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+        await send_ephemeral(i, "ルールのチャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）")
 
 
 @bot.tree.command(name="バイブル設置", description="バトルバイブルのチャンネルを作り、パネルを置きます（キャラ作成・募集とは別チャンネル）")
 @app_commands.default_permissions(manage_guild=True)
 async def setup_codex(i: discord.Interaction):
     if not _is_manager(i):
-        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
+        return await send_ephemeral(i, "サーバー管理の権限が必要です")
     await i.response.defer(ephemeral=True)
     try:
         codex_ch = await ensure_codex_channel(i.guild, i.channel.category)
-        await codex_ch.send(embed=codex_panel_embed(), view=CodexPanelView())
-        await i.followup.send(f"バトルバイブルを {codex_ch.mention} に置きました", ephemeral=True)
+        await codex_ch.send(embed=codex_panel_embed(), view=BibleRootView())
+        await send_ephemeral(i, f"バトルバイブルを {codex_ch.mention} に置きました")
     except discord.HTTPException:
-        await i.followup.send("スキル図鑑のチャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+        await send_ephemeral(i, "スキル図鑑のチャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）")
 
 
 @bot.tree.command(name="スキル編集", description="自分のキャラのステータスとスキルを編集します（専用チャンネルで行う）")
@@ -223,10 +225,10 @@ async def edit_skills(i: discord.Interaction):
     storage = i.client.storage
     ch = await ensure_work_channel(i.guild, i.user, storage)
     if ch is None:
-        return await i.followup.send("専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+        return await send_ephemeral(i, "専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）")
     chars = [(cid, rec) for cid, rec in storage.list_by_owner(i.user.id) if cid not in IN_USE]
     if not chars:
-        return await i.followup.send("編集できるキャラがいません（作成していない、または対戦中・募集中のキャラです）", ephemeral=True)
+        return await send_ephemeral(i, "編集できるキャラがいません（作成していない、または対戦中・募集中のキャラです）")
 
     async def on_pick(pick_i: discord.Interaction, cid: int):
         # 選ばれたあとにも、持ち主と使用状況を確かめる
@@ -245,10 +247,10 @@ async def check_char(i: discord.Interaction):
     storage = i.client.storage
     ch = await ensure_work_channel(i.guild, i.user, storage)
     if ch is None:
-        return await i.followup.send("専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+        return await send_ephemeral(i, "専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）")
     chars = storage.list_by_owner(i.user.id)
     if not chars:
-        return await i.followup.send("まだキャラがいません。「キャラ作成」から作ってください", ephemeral=True)
+        return await send_ephemeral(i, "まだキャラがいません。「キャラ作成」から作ってください")
 
     async def on_pick(pick_i: discord.Interaction, cid: int):
         rec = storage.get_owned(cid, pick_i.user.id)
@@ -265,30 +267,30 @@ async def codex(i: discord.Interaction):
     await i.response.defer(ephemeral=True)
     ch = await ensure_work_channel(i.guild, i.user, i.client.storage)
     if ch is None:
-        return await i.followup.send("専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+        return await send_ephemeral(i, "専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）")
     await point_to(i, ch, "バトルバイブルはこちらで見られます")
-    await ch.send("📖 バトルバイブル：属性を選んでください", view=SelectView())
+    await ch.send(embed=codex_panel_embed(), view=BibleRootView())
 
 
 @bot.tree.command(name="勝率ランキング", description="このサーバーのキャラ別勝率（5試合以上）を見ます（管理者用）")
 @app_commands.default_permissions(manage_guild=True)
 async def ranking(i: discord.Interaction):
     if not _is_manager(i):
-        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
-    await i.response.send_message(embed=ranking_embed(i.client.storage, i.guild_id), ephemeral=True)
+        return await send_ephemeral(i, "サーバー管理の権限が必要です")
+    await send_ephemeral(i, embed=ranking_embed(i.client.storage, i.guild_id))
 
 
 @bot.tree.command(name="キャラ性能一覧", description="Botに作られたすべてのキャラの性能を見ます（管理者用）")
 @app_commands.default_permissions(manage_guild=True)
 async def all_chars(i: discord.Interaction):
     if not _is_manager(i):
-        return await i.response.send_message("サーバー管理の権限が必要です", ephemeral=True)
-    await i.response.send_message("キャラを選んでください", view=AdminCharView(i.client.storage), ephemeral=True)
+        return await send_ephemeral(i, "サーバー管理の権限が必要です")
+    await send_ephemeral(i, "キャラを選んでください", view=AdminCharView(i.client.storage))
 
 
 @bot.tree.command(name="バージョン", description="Botの現在のバージョンを表示します")
 async def version_cmd(i: discord.Interaction):
-    await i.response.send_message(f"現在のバージョン：v{VERSION}", ephemeral=True)
+    await send_ephemeral(i, f"現在のバージョン：v{VERSION}")
 
 
 if __name__ == "__main__":

@@ -68,6 +68,12 @@ class Unit:
     sleep_turns: int = 0          # 睡眠の残り（期限付き）
     slow: bool = False            # 鈍足（デバフ・永続）：AGI−3、重複しない
     guardian: bool = False        # 守護者の覚悟（バフ）：与ダメ−2.5%、被ダメ−5%
+    haste_stacks: int = 0         # ヘイスト（バフ・期限付き）：重なるたびにAGI+3
+    haste_turns: int = 0
+    regen_turns: int = 0          # 再生（バフ・期限付き）：毎ラウンド最大HPの10%回復
+    counter: bool = False         # カウンター（バフ）：このラウンドの間、次の物理攻撃を無効化して1.25倍で返す
+    skip_next: bool = False       # カウンターを使ったため、次のターンは行動できない
+    shadow: bool = False          # シャドーボクシング（バフ）：次の打撃攻撃のDEX+20
 
     def __post_init__(self):
         self.hp_max = hp_of(self.stats)
@@ -86,6 +92,8 @@ class Unit:
         if self.shackle:
             return 0
         base = self.stats["AGI"] - (3 if self.slow else 0)
+        if self.haste_turns:
+            base += 3 * self.haste_stacks
         return max(0, base)
 
     def status_tags(self) -> list[str]:
@@ -145,6 +153,7 @@ class Battle:
         self.prev_summary: list[str] = []    # 前ラウンドの要約（行動の埋め込みに表示）
         self.end_reason: Optional[str] = None
         self.pending_sleep: list = []        # 木のクリティカル：夢魔の発動待ち（発動した人）
+        self.curses: list = []               # 呪縛：{kind, caster, members}
 
     # ---------- ログ ----------
     def log(self, key: str, skill: Optional[str] = None, **values):
@@ -216,6 +225,25 @@ class Battle:
                     u.sleep_turns -= 1
                     if u.sleep_turns == 0:
                         u.sleep = False
+                if u.regen_turns and u.alive:
+                    heal = round(u.hp_max * 0.10)
+                    before = u.hp
+                    u.hp = min(u.hp_max, u.hp + heal)
+                    self.log("regen_tick", user=u.name, heal=u.hp - before, hp=u.hp)
+                    u.regen_turns -= 1
+                if u.haste_turns:
+                    u.haste_turns -= 1
+                    if u.haste_turns == 0:
+                        u.haste_stacks = 0
+                for c in self._curses_of(u):
+                    if c["kind"] == "衰弱" and u.alive:
+                        dmg = round(u.hp_max * 0.10)
+                        self._raw_damage(u, dmg)
+                        self.log("curse_tick", user=u.name, damage=dmg, hp=u.hp)
+                u.counter = False
+                if u.skip_next:
+                    u.skip_next = False
+                    u.stun = 1
 
             self.prev_summary = self.round_summary
             self.round_summary = []
@@ -224,8 +252,13 @@ class Battle:
 
     def _order_key(self, u: Unit, preset: Optional[dict]):
         a = preset.get(u.key) if preset else None
-        first = 0 if (a is not None and a.skill is not None and "first" in a.skill.flags) else 1
-        return (first, -u.effective_agi(), -u.stats["LUK"], random.random())
+        if a is not None and a.skill is not None and a.skill.scope == "self":
+            tier = 0                       # 先制フェーズ：自分だけに効くスキルは、AGIに関係なく最初
+        elif a is not None and a.skill is not None and "first" in a.skill.flags:
+            tier = 1
+        else:
+            tier = 2
+        return (tier, -u.effective_agi(), -u.stats["LUK"], random.random())
 
     async def _take_turn(self, u: Unit, preset: Optional[dict]):
         if u.sleep:
@@ -312,7 +345,13 @@ class Battle:
             taunted = [e for e in self.units if e.team != u.team and e.alive and e.taunt > 0]
             if taunted and (action.target is None or action.target not in taunted):
                 action = Action(skill=action.skill, target=taunted[0], charge=action.charge)
-        if s.scope in ("enemy_one", "ally_one") and (action.target is None or not action.target.alive):
+        if s.scope == "ally_dead_one":
+            if (action.target is None or action.target.alive or action.target.left
+                    or action.target.team != u.team or self._has_curse(action.target, "神隠し")):
+                self.log("miss_target", skill=s.name, user=u.name)
+                self.summarize(f"{u.name}：{s.name}（不発）")
+                return
+        elif s.scope in ("enemy_one", "ally_one") and (action.target is None or not action.target.alive):
             self.log("miss_target", skill=s.name, user=u.name)
             self.summarize(f"{u.name}：{s.name}（不発）")
             return
@@ -358,6 +397,60 @@ class Battle:
             for t in targets:
                 t.slow = True
                 self.log("apply_slow", target=t.name)
+        elif s.name == "ディバインフィールド":
+            for t in targets:
+                t.reflect = True
+                self.log("reflect_gain", user=t.name)
+        elif s.name in ("ホーリーヘイスト", "セラフィックヘイスト"):
+            turns = 3 if s.name == "ホーリーヘイスト" else 2
+            for t in targets:
+                t.haste_stacks += 1
+                t.haste_turns = turns + 1
+                self.log("haste_gain", target=t.name)
+        elif s.name in ("ホーリーブレス", "セラフィックブレス", "ホーリーブレッシング", "セラフィックブレッシング"):
+            amount = 25 if s.name in ("ホーリーブレス", "ホーリーブレッシング") else 50
+            for t in targets:
+                if not t.alive:
+                    continue
+                if self._has_curse(t, "不癒"):
+                    self.log("heal_blocked", target=t.name)
+                    continue
+                before = t.hp
+                t.hp = min(t.hp_max, t.hp + amount)
+                self.log("heal_ally", target=t.name, heal=t.hp - before, hp=t.hp)
+        elif s.name in ("ホーリーリザレクション", "セラフィックリザレクション"):
+            rate = 0.25 if s.name == "ホーリーリザレクション" else 0.50
+            t = targets[0]
+            t.hp = max(1, round(t.hp_max * rate))
+            t.sleep = False
+            self.log("revive", target=t.name, hp=t.hp)
+        elif s.name == "カウンター":
+            u.counter = True
+            u.skip_next = True
+            self.log("counter_gain", user=u.name)
+        elif s.name == "シャドーボクシング":
+            u.shadow = True
+            self.log("shadow_gain", user=u.name)
+        elif s.name == "共鳴":
+            t = targets[0]
+            self._add_curse("衰弱", u, [u, t])
+            self.log("apply_curse", user=u.name, target=t.name)
+        elif s.name == "儀式中断":
+            before = len(self.curses)
+            self.curses = [c for c in self.curses if c["caster"] != u.key]
+            self.log("curse_cleared", user=u.name, count=before - len(self.curses))
+        elif s.name == "睡魔":
+            t = targets[0]
+            chance = 25 + 2.5 * u.stats["LUK"]
+            if random.random() * 100 < chance:
+                self._set_sleep(t)
+                self.log("apply_sleep", target=t.name)
+            else:
+                self.log("sleep_failed", target=t.name)
+        elif s.name == "リジェネフィールド":
+            for t in targets:
+                t.regen_turns = 3
+                self.log("regen_gain", target=t.name)
         elif "knife" in s.flags:
             for t in targets:
                 if random.random() < KNIFE_SLASH_CHANCE:
@@ -389,6 +482,8 @@ class Battle:
             return [e for e in self.units if e.team != u.team and e.alive]
         if s.scope == "ally_all":
             return [a for a in self.units if a.team == u.team and a.alive]
+        if s.scope == "ally_dead_one":
+            return [target]
         if s.scope in ("enemy_one", "ally_one"):
             return [target]
         return []
@@ -399,6 +494,8 @@ class Battle:
 
     def _crit_chance(self, u: Unit, s) -> float:
         dex = u.stats["DEX"] + (50 if "dash50" in s.flags else 0)
+        if u.shadow and s.kind == "phys" and s.element == "打撃":
+            dex += 20                       # シャドーボクシング：次の打撃のDEX+20
         rate = dex / 2                       # DEX ÷ 2（%）
         if s.element == "射撃":
             rate *= 2 ** u.threat            # 脅威の命中率：射撃のクリティカル率が2倍ずつ
@@ -456,6 +553,17 @@ class Battle:
                 self._crit_effect(t, u, s)
             return 0
 
+        if t.counter and phys:
+            t.counter = False
+            t.skip_next = False              # カウンターが成功したら、次のターンの硬直はなし
+            back = round(dmg * 1.25)
+            self.log("counter", target=t.name, damage=back)
+            back_dealt = self._hit(u, back)
+            if back_dealt:
+                self.log("hit", target=u.name, damage=back_dealt, hp=u.hp)
+            return 0
+        if u.shadow and phys and s.element == "打撃":
+            u.shadow = False
         if crit:
             self.log("crit", skill=s.name, user=u.name)
         dealt = self._hit(t, dmg)
@@ -499,6 +607,15 @@ class Battle:
     def _set_timed(self, t: Unit, attr: str, turns: int):
         """期限付きの状態異常。ラウンド中に付けたとき、そのラウンドの終わりも1回含めて、turns ラウンド続く"""
         setattr(t, attr, turns + 1)
+
+    def _add_curse(self, kind: str, caster: Unit, members: list):
+        self.curses.append({"kind": kind, "caster": caster.key, "members": {m.key for m in members}})
+
+    def _curses_of(self, u: Unit) -> list:
+        return [c for c in self.curses if u.key in c["members"]]
+
+    def _has_curse(self, u: Unit, kind: str) -> bool:
+        return any(c["kind"] == kind for c in self._curses_of(u))
 
     def _set_sleep(self, t: Unit):
         t.sleep = True

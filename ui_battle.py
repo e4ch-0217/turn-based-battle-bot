@@ -13,6 +13,7 @@ from config import (
 from game.data import SKILLS
 from game.engine import Action, Battle, Unit
 from messages import DEFAULT as M, text
+from ephemeral import send_ephemeral
 
 IN_USE: set[int] = set()            # 募集中・対戦中のキャラID（二重使用防止）
 CLOSED_CHANNELS: set[int] = set()   # 削除済み・削除予定の進行チャンネル
@@ -21,7 +22,7 @@ COLOR = 0xE67E22
 
 
 async def _err(i: discord.Interaction, msg: str):
-    await i.response.send_message(msg, ephemeral=True)
+    await send_ephemeral(i, msg)
 
 
 def build_unit(cid: int, rec: dict, owner_id: int, team: int) -> Unit:
@@ -53,7 +54,7 @@ class CloseView(discord.ui.View):
     async def close_now(self, i: discord.Interaction, b):
         if i.user.id != self.host_id:
             return await _err(i, "募集者のみ閉じられます")
-        await i.response.send_message(M["channel_closed"], ephemeral=True)
+        await send_ephemeral(i, M["channel_closed"])
         await delete_channel(self.channel)
         self.stop()
 
@@ -144,7 +145,7 @@ class Recruit:
         if not chars:
             return await _err(i, "使えるキャラがいません（未使用のキャラが必要です）")
         pick = CharPick(chars, self._make_join(team))
-        await i.response.send_message("参加させるキャラを選んでください", view=pick, ephemeral=True)
+        await send_ephemeral(i, "参加させるキャラを選んでください", view=pick)
 
     def _make_join(self, team: int):
         async def on_pick(i: discord.Interaction, cid: int):
@@ -252,7 +253,7 @@ class RecruitView(discord.ui.View):
     async def cancel(self, i, b):
         if i.user.id != self.r.host_id:
             return await _err(i, "募集者のみ取り消せます")
-        await i.response.send_message("募集を取り消しました", ephemeral=True)
+        await send_ephemeral(i, "募集を取り消しました")
         await self.r.close("募集者が取り消しました")
 
 
@@ -273,7 +274,7 @@ class TurnModal(discord.ui.Modal, title="最大ターン数"):
             return await _err(i, "1以上で入力してください")
         self.setup.turns = n
         self.setup._refresh()
-        await i.response.send_message(f"最大ターンを {n} に設定しました", ephemeral=True)
+        await send_ephemeral(i, f"最大ターンを {n} に設定しました")
 
 
 class BattleSetupView(discord.ui.View):
@@ -370,7 +371,7 @@ class BattleSetupView(discord.ui.View):
         recruit = Recruit(self.storage, self.channel, i.user.id, self.size, self.mode, self.turns or None)
         await recruit.add_entry(i.user.id, self.char_id, 1)
         recruit.message = await self.channel.send(embed=recruit.embed(), view=recruit.view)
-        await i.response.send_message(f"✅ 募集を投稿しました！\n{recruit.message.jump_url}", ephemeral=True)
+        await send_ephemeral(i, f"✅ 募集を投稿しました！\n{recruit.message.jump_url}")
         self.stop()
 
 
@@ -379,7 +380,7 @@ async def open_battle_setup(i: discord.Interaction, storage, channel):
     if not chars:
         return await _err(i, "使えるキャラがいません。先に「キャラ作成」でキャラを作ってください")
     view = BattleSetupView(storage, i.user.id, chars, channel)
-    await i.response.send_message(content=view.summary(), view=view, ephemeral=True)
+    await send_ephemeral(i, content=view.summary(), view=view)
 
 
 # ---------- 行動の埋め込み（ターンごとに送り直す） ----------
@@ -419,7 +420,7 @@ class TurnPrompt(discord.ui.View):
         if self.fut is not None and self.fut.done():
             return await _err(i, "この行動は受付を終了しています")
         menu = OwnerMenu(self.io, mine, self.fut)
-        await i.response.send_message(content=menu.summary(), view=menu, ephemeral=True)
+        await send_ephemeral(i, content=menu.summary(), view=menu)
 
     @discord.ui.button(label=M["btn_leave"], style=discord.ButtonStyle.danger)
     async def leave(self, i: discord.Interaction, b):
@@ -429,7 +430,7 @@ class TurnPrompt(discord.ui.View):
         if self.io.battle is None or self.io.battle.ended():
             return await _err(i, "試合は終了しています")
         text = f"{M['leave_confirm']}\n（あなたのキャラ{len(mine)}体が全員退場します）"
-        await i.response.send_message(text, view=LeaveConfirm(self.io, mine), ephemeral=True)
+        await send_ephemeral(i, text, view=LeaveConfirm(self.io, mine))
 
 
 class PickTargetView(discord.ui.View):
@@ -499,8 +500,13 @@ class OwnerMenu(discord.ui.View):
             ch.callback = self.on_select
             self.add_item(ch)
 
-        if self.skill is not None and self.skill.scope in ("enemy_one", "ally_one"):
-            pool = self._enemies() if self.skill.scope == "enemy_one" else self._allies()
+        if self.skill is not None and self.skill.scope in ("enemy_one", "ally_one", "ally_dead_one"):
+            if self.skill.scope == "enemy_one":
+                pool = self._enemies()
+            elif self.skill.scope == "ally_dead_one":
+                pool = [x for x in self.io.units if x.team == self.unit.team and not x.alive and not x.left]
+            else:
+                pool = self._allies()
             tg_opts = [discord.SelectOption(label=x.name, description=f"HP {x.hp}/{x.hp_max}", value=x.key,
                                             default=(self.target is x)) for x in pool[:25]]
             if not tg_opts:
@@ -539,7 +545,7 @@ class OwnerMenu(discord.ui.View):
         if self.skill is None:
             action = Action(skill=None)
         else:
-            if self.skill.scope in ("enemy_one", "ally_one") and self.target is None:
+            if self.skill.scope in ("enemy_one", "ally_one", "ally_dead_one") and self.target is None:
                 return await _err(i, "対象を選んでください")
             action = Action(skill=self.skill, target=self.target, charge=self.charge)
         self.io.submit(self.fut, self.unit, action)
@@ -613,6 +619,12 @@ class DiscordBattleIO:
                 ailments.append(f"背信（残り{u.betray - 1}ターン）")
             if ailments:
                 lines.append("状態異常：" + "・".join(ailments))
+            curses = []
+            for c in self.io.battle.curses if self.io.battle else []:
+                if u.key in c["members"] and c["kind"] not in curses:
+                    curses.append(c["kind"])
+            if curses:
+                lines.append("呪縛：" + "・".join(curses))
             debuffs = []
             if u.slow:
                 debuffs.append("鈍足")
@@ -629,6 +641,14 @@ class DiscordBattleIO:
                 buffs.append(f"脅威の命中率（×{2 ** u.threat}）")
             if u.guardian:
                 buffs.append("守護者の覚悟")
+            if u.counter:
+                buffs.append("カウンター")
+            if u.shadow:
+                buffs.append("シャドーボクシング（次の打撃：DEX+20）")
+            if u.haste_turns:
+                buffs.append(f"ヘイスト×{u.haste_stacks}（残り{u.haste_turns - 1}ターン）")
+            if u.regen_turns:
+                buffs.append(f"再生（残り{u.regen_turns}ターン）")
             if buffs:
                 lines.append("バフ：" + "・".join(buffs))
             blocks.append("\n".join(lines))

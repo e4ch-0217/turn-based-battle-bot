@@ -1,7 +1,11 @@
 """キャラクリ：本人専用チャンネルの中で、段階式の画面を作る（本人とBotだけが見られる）"""
+import asyncio
 import random
+import time
 
 import discord
+
+from ephemeral import send_ephemeral
 
 from ui_battle import IN_USE
 from game.data import (
@@ -55,13 +59,21 @@ class Draft:
         }
 
 
+IDLE_SEC = 20 * 60                     # 放置の時間（20分）
+ACTIVE_SESSIONS: list = []             # 作業中のキャラクリ・編集
+
+
 class Session:
-    def __init__(self, storage, user_id: int, channel, edit_id: int | None = None, record: dict | None = None):
+    def __init__(self, storage, user_id: int, channel, edit_id: int | None = None,
+                 record: dict | None = None, user=None):
         self.storage = storage
         self.user_id = user_id
+        self.user = user              # 放置の案内をDMで送るため
         self.channel = channel        # 本人専用チャンネル
         self.edit_id = edit_id
         self.d = Draft(record)
+        self.step = 0
+        self.last_active = time.time()
         self.msg: discord.Message | None = None   # 作業中のメッセージ（同じものを書き換える）
 
 
@@ -148,9 +160,59 @@ def make_embed(sess: "Session", idx: int) -> discord.Embed:
     return e
 
 
+MENU = "menu"   # スキル編集の最初の画面に戻る
+
+
+def make_view(sess: Session, idx: int):
+    """段階の画面を作る（一個前に戻るボタンつき）"""
+    view = VIEWS[idx](sess)
+    if idx == 0:
+        add_cancel(view, sess)
+    elif idx < 5:
+        add_back(view, sess, idx)
+    return view
+
+
+def add_back(view, sess: Session, idx: int):
+    back_row = {1: 3, 4: 4}.get(idx)
+    target = MENU if (sess.edit_id and idx in (1, 4)) else idx - 1
+    b = discord.ui.Button(label="一個前に戻る", style=discord.ButtonStyle.secondary, row=back_row)
+
+    async def cb(i: discord.Interaction):
+        await go_back(sess, i, target)
+
+    b.callback = cb
+    view.add_item(b)
+
+
+def add_cancel(view, sess: Session):
+    b = discord.ui.Button(label="キャラクリをやめる", style=discord.ButtonStyle.danger)
+
+    async def cb(i: discord.Interaction):
+        await finish_session(sess)
+        await i.response.edit_message(content="キャラクリをやめました", embed=None, view=None)
+
+    b.callback = cb
+    view.add_item(b)
+
+
+async def go_back(sess: Session, i: discord.Interaction, target):
+    if target == MENU:
+        await show_menu(sess, i)
+    else:
+        await go(sess, i, target)
+
+
+async def finish_session(sess: Session):
+    if sess in ACTIVE_SESSIONS:
+        ACTIVE_SESSIONS.remove(sess)
+
+
 async def go(sess: Session, i: discord.Interaction, idx: int):
     """作業中のメッセージを、次の段階の画面に書き換える"""
-    view = VIEWS[idx](sess)
+    sess.step = idx
+    sess.last_active = time.time()
+    view = make_view(sess, idx)
     emb = make_embed(sess, idx)
     if sess.msg is None:
         if not i.response.is_done():
@@ -183,7 +245,8 @@ async def show_menu(sess: "Session", i: discord.Interaction, saved: str | None =
 
 
 async def _err(i: discord.Interaction, msg: str):
-    await i.response.send_message(msg, ephemeral=True)
+    """キャラクリの案内は、専用チャンネルの通常のメッセージとして出す（消さない）"""
+    await i.response.send_message(msg)
 
 
 # ---------- おまかせ ----------
@@ -473,6 +536,7 @@ class ConfirmView(discord.ui.View):
         else:
             self.s.storage.create(self.s.user_id, data)
             msg = f"✅ キャラ「{data['name']}」を作成しました！"
+        await finish_session(self.s)
         await i.response.edit_message(content=msg, embed=None, view=None)
         self.stop()
 
@@ -482,6 +546,37 @@ class ConfirmView(discord.ui.View):
 
 
 VIEWS = [NameView, StatView, ElemView, TraitView, SkillView, ConfirmView]
+
+
+async def expire_session(sess: Session):
+    """放置された作業を止める。名前を決めた後なら、本人にDMで途中までの内容を送る"""
+    await finish_session(sess)
+    if sess.msg is not None:
+        try:
+            await sess.msg.delete()
+        except discord.HTTPException:
+            pass
+    if sess.edit_id is None and sess.d.name and sess.step >= 1 and sess.user is not None:
+        e = discord.Embed(
+            title="作業を中止しました",
+            description=f"「{sess.d.name}」は作成中に放置されたので作業が中止されました",
+            color=COLOR,
+        )
+        e.add_field(name="ステータス", value="\n".join(stat_line(sess.d, k) for k in STAT_KEYS), inline=False)
+        try:
+            await sess.user.send(embed=e)
+        except discord.HTTPException:
+            pass
+
+
+async def idle_loop():
+    """20分操作がない作業を止める（1分ごとに確認）"""
+    while True:
+        await asyncio.sleep(60)
+        now = time.time()
+        for sess in list(ACTIVE_SESSIONS):
+            if now - sess.last_active >= IDLE_SEC:
+                await expire_session(sess)
 
 
 class EditMenuView(discord.ui.View):
@@ -542,7 +637,7 @@ async def point_to(i: discord.Interaction, ch: discord.TextChannel, text: str):
     if i.channel_id == ch.id:
         await i.delete_original_response()
     else:
-        await i.followup.send(f"{text}：{ch.mention}", ephemeral=True)
+        await send_ephemeral(i, f"{text}：{ch.mention}")
 
 
 # ---------- 本人専用チャンネル ----------
@@ -579,15 +674,16 @@ async def start_create(i: discord.Interaction, storage):
     await i.response.defer(ephemeral=True)
     ch = await ensure_work_channel(i.guild, i.user, storage)
     if ch is None:
-        return await i.followup.send(
-            "専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）", ephemeral=True)
+        return await send_ephemeral(i, "専用チャンネルを作れませんでした（Botの「チャンネルの管理」権限を確認してください）")
     await point_to(i, ch, "キャラクリはこちらで行ってください")
-    sess = Session(storage, i.user.id, ch)
-    sess.msg = await ch.send(embed=make_embed(sess, 0), view=NameView(sess))
+    sess = Session(storage, i.user.id, ch, user=i.user)
+    ACTIVE_SESSIONS.append(sess)
+    sess.msg = await ch.send(embed=make_embed(sess, 0), view=make_view(sess, 0))
 
 
 async def start_edit(i: discord.Interaction, storage, cid: int, record: dict):
-    sess = Session(storage, i.user.id, i.channel, edit_id=cid, record=record)
+    sess = Session(storage, i.user.id, i.channel, edit_id=cid, record=record, user=i.user)
+    ACTIVE_SESSIONS.append(sess)
     if not i.response.is_done():
         await i.response.defer()
     sess.msg = await sess.channel.send(embed=menu_embed(sess), view=EditMenuView(sess))

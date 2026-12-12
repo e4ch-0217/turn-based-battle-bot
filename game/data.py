@@ -59,8 +59,8 @@ MAGIC_NAMES = {
            ["プチサンダー", "サンダー", "ミドサンダー", "ダイサンダー"]),
 }
 
-SCOPE_TEXT = {"enemy_one": "単体", "enemy_all": "全体", "ally_one": "味方単体", "ally_all": "味方全体", "self": "自分", "none": ""}
-ACTION_TEXT = {"enemy_one": "単体攻撃", "enemy_all": "全体攻撃", "ally_one": "味方単体補助", "ally_all": "味方全体補助", "self": "自分補助", "none": ""}
+SCOPE_TEXT = {"enemy_one": "単体", "enemy_all": "全体", "ally_one": "味方単体", "ally_all": "味方全体", "ally_dead_one": "味方単体（戦闘不能）", "self": "自分", "none": ""}
+ACTION_TEXT = {"enemy_one": "単体攻撃", "enemy_all": "全体攻撃", "ally_one": "味方単体補助", "ally_all": "味方全体補助", "ally_dead_one": "味方単体蘇生", "self": "自分補助", "none": ""}
 
 
 @dataclass(frozen=True)
@@ -136,6 +136,24 @@ def _build_skills() -> dict:
     add(Skill("群衆縛鎖", "special", "呪怨", "", "enemy_all", 5, 1))
     add(Skill("教唆", "special", "呪怨", "", "enemy_one", 0, 1))
     add(Skill("泥沼", "special", "呪怨", "", "enemy_one", 3, 4))
+    # 祝福（仕様：全部）。リザレクションフィールド・サンクチュアリは使徒・呪縛のため未実装
+    add(Skill("ディバインフィールド", "special", "祝福", "", "ally_all", 10, 1))
+    add(Skill("ホーリーヘイスト", "special", "祝福", "", "ally_one", 2, 3))
+    add(Skill("セラフィックヘイスト", "special", "祝福", "", "ally_all", 5, 3))
+    add(Skill("ホーリーブレス", "special", "祝福", "", "ally_one", 3, 4))
+    add(Skill("セラフィックブレス", "special", "祝福", "", "ally_one", 6, 2))
+    add(Skill("ホーリーブレッシング", "special", "祝福", "", "ally_all", 5, 2))
+    add(Skill("セラフィックブレッシング", "special", "祝福", "", "ally_all", 7, 2))
+    add(Skill("ホーリーリザレクション", "special", "祝福", "", "ally_dead_one", 4, 2))
+    add(Skill("セラフィックリザレクション", "special", "祝福", "", "ally_dead_one", 6, 1))
+    add(Skill("リジェネフィールド", "special", "祝福", "", "ally_all", 4, 3))
+    # 呪怨（呪縛・睡魔）
+    add(Skill("睡魔", "special", "呪怨", "", "enemy_one", 3, 3))
+    add(Skill("共鳴", "special", "呪怨", "", "enemy_one", 5, 1))
+    add(Skill("儀式中断", "special", "呪怨", "", "self", 1, None))
+    # 物理（先制フェーズ・打撃の強化）
+    add(Skill("カウンター", "phys", "斬撃", "", "self", 2, 3, flags=F({"counter"})))
+    add(Skill("シャドーボクシング", "phys", "打撃", "", "self", 3, 4, flags=F({"shadow"})))
     # 吸収（特殊魔法）：与えたダメージの25%を回復（クリティカル時200%）
     add(Skill("極小アブソーブ", "special", "吸収", "極小", "enemy_one", 3, None, POWER_SINGLE["極小"], flags=F({"absorb"})))
     add(Skill("メガアブソーブ", "special", "吸収", "小", "enemy_one", 4, 4, POWER_SINGLE["小"], flags=F({"absorb"})))
