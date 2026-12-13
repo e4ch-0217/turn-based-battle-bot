@@ -12,6 +12,7 @@ from config import (
 )
 from game.data import SKILLS
 from game.engine import Action, Battle, Unit
+from game.traits import TRAIT_STAT_BONUS, skill_cost
 from messages import DEFAULT as M, text
 from ephemeral import send_ephemeral
 
@@ -28,9 +29,8 @@ async def _err(i: discord.Interaction, msg: str):
 def build_unit(cid: int, rec: dict, owner_id: int, team: int) -> Unit:
     stats = dict(rec["stats"])
     trait = rec.get("trait")
-    if trait == "大賢者":
-        stats["INT"] = stats.get("INT", 10) + 5
-        stats["DEX"] = stats.get("DEX", 10) + 3
+    for key, value in TRAIT_STAT_BONUS.get(trait, {}).items():
+        stats[key] = stats.get(key, 10) + value
     goods = [rec["good"]] + ([rec["good2"]] if rec.get("good2") else [])
     resist = rec["resist"]
     resists = list(resist) if isinstance(resist, list) else [resist]
@@ -494,7 +494,7 @@ class OwnerMenu(discord.ui.View):
         for s in u.skills:
             if u.can_use(s):
                 opts.append(discord.SelectOption(
-                    label=s.name, description=s.describe()[:100], value=s.name,
+                    label=s.name, description=s.describe(skill_cost(self.unit.trait, s))[:100], value=s.name,
                     default=(self.skill is not None and self.skill.name == s.name)))
         sel = discord.ui.Select(custom_id="skill", placeholder=f"{u.name}：技を選択", options=opts[:25], row=0)
         sel.callback = self.on_select
@@ -629,7 +629,7 @@ class DiscordBattleIO:
             if ailments:
                 lines.append("状態異常：" + "・".join(ailments))
             curses = []
-            for c in self.io.battle.curses if self.io.battle else []:
+            for c in self.battle.curses if self.battle else []:
                 if u.key in c["members"] and c["kind"] not in curses:
                     curses.append(c["kind"])
             if curses:

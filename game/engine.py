@@ -13,7 +13,7 @@ from config import (
     PARALYSIS_CHANCE, PARALYSIS_TURNS, SHOOT_CRIT_MULT, STOP_CHANCE,
 )
 from game.data import POWER_SINGLE, hp_of
-from game.traits import TRAIT_CRIT
+from game.traits import TRAIT_CRIT, apply_hp_trait
 from messages import text
 
 TACKLE_CHARGED_POWER = POWER_SINGLE["大"]
@@ -87,9 +87,7 @@ class Unit:
     shadow: bool = False          # シャドーボクシング（バフ）：次の打撃攻撃のDEX+20
 
     def __post_init__(self):
-        self.hp_max = hp_of(self.stats)
-        if self.trait == "体力お化け":
-            self.hp_max = round(self.hp_max * 1.1)
+        self.hp_max = apply_hp_trait(self.trait, hp_of(self.stats))
         self.hp = self.hp_max
         self.uses = {s.name: s.uses for s in self.skills}
         if self.goods is None:

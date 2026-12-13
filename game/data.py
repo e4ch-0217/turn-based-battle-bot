@@ -76,7 +76,7 @@ class Skill:
     hits: int = 1        # 1回の使用で与える回数
     flags: frozenset = frozenset()
 
-    def describe(self) -> str:
+    def describe(self, cost: int | None = None) -> str:
         """例：究極ダメージ・単体攻撃・デッキコスト10・1回使用可能"""
         action = ACTION_TEXT[self.scope]
         if self.tier and self.power > 0:
@@ -86,7 +86,7 @@ class Skill:
         else:
             head = ""
         uses = "無制限使用可能" if self.uses is None else f"{self.uses}回使用可能"
-        return f"{head}{action}・デッキコスト{self.cost}・{uses}"
+        return f"{head}{action}・デッキコスト{self.cost if cost is None else cost}・{uses}"
 
 
 def _build_skills() -> dict:

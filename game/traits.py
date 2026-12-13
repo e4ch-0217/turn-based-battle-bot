@@ -42,6 +42,27 @@ for _name, (_el, _up) in TRAIT_CRIT.items():
     TRAIT_DESC[_name] = f"{_el}属性のクリティカル率＋{_up}％"
 
 
+# ステータス値を足す特性（戦闘とキャラ画面の両方がここを見る）
+TRAIT_STAT_BONUS = {"大賢者": {"INT": 5, "DEX": 3}}
+# 最大HPを倍にする特性
+TRAIT_HP_RATE = {"体力お化け": 1.1}
+
+
+def stat_bonus(name: str | None, key: str) -> int:
+    return TRAIT_STAT_BONUS.get(name, {}).get(key, 0)
+
+
+def apply_hp_trait(name: str | None, hp: int) -> int:
+    return round(hp * TRAIT_HP_RATE.get(name, 1))
+
+
+def skill_cost(name: str | None, skill) -> int:
+    """特性を反映したデッキコスト（使徒は祝福属性が−2）"""
+    if name == "使徒" and skill.element == "祝福":
+        return max(0, skill.cost - 2)
+    return skill.cost
+
+
 def trait_text(name: str | None) -> str:
     if not name:
         return "なし"

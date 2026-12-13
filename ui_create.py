@@ -8,7 +8,7 @@ import discord
 from ephemeral import send_ephemeral
 
 from ui_battle import IN_USE
-from game.traits import TRAIT_DESC, TRAITS, trait_text
+from game.traits import TRAIT_DESC, TRAIT_HP_RATE, TRAITS, apply_hp_trait, skill_cost, stat_bonus, trait_text
 from game.data import (
     ALL_ELEMENTS, ELEMENT_CHOICES, MAGIC_ELEMENTS, MAX_SKILLS, PHYS_ELEMENTS, POINT_POOL, SKILLS,
     STAT_BONUS_MAX, hp_of,
@@ -56,14 +56,18 @@ class Draft:
 
     @property
     def cap(self) -> int:
-        intv = self.stats["INT"] + (5 if self.trait == "大賢者" else 0)
-        return cost_cap(intv)
+        return cost_cap(self.total("INT"))
+
+    def total(self, k: str) -> int:
+        """特性の補正を足したステータス値（保存するのは補正前の値）"""
+        return self.stats[k] + stat_bonus(self.trait, k)
+
+    @property
+    def hp(self) -> int:
+        return apply_hp_trait(self.trait, hp_of(self.stats))
 
     def skill_cost(self, name: str) -> int:
-        base = SKILLS[name].cost
-        if self.trait == "使徒" and SKILLS[name].element == "祝福":
-            return max(0, base - 2)
-        return base
+        return skill_cost(self.trait, SKILLS[name])
 
     @property
     def cost(self) -> int:
@@ -123,29 +127,32 @@ def stat_line(d: "Draft", k: str) -> str:
     v = d.stats[k]
     bonus = v - STAT_INIT[k]
     plus = f" [＋{bonus}]" if bonus > 0 else ""
-    extra = f"（実数 HP{hp_of(d.stats)}）" if k == "HP" else ""
-    return f"{STAT_LABELS[k]}：**{v}**{plus}{stat_tag(k, v)}{extra}"
+    extra = f"（実数 HP{d.hp}）" if k == "HP" else ""
+    note = f"（{d.trait}＋{stat_bonus(d.trait, k)}）" if stat_bonus(d.trait, k) else ""
+    if k == "HP" and d.trait in TRAIT_HP_RATE:
+        note = f"（{d.trait}で最大HP＋{round((TRAIT_HP_RATE[d.trait] - 1) * 100)}%）"
+    return f"{STAT_LABELS[k]}：**{d.total(k)}**{plus}{stat_tag(k, v)}{extra}{note}"
 
 
 def summary_block(d: "Draft") -> str:
     return "\n".join([
         f"名前：{d.name or '-'}",
         f"特性：{d.trait or '-'}",
-        f"HP：{hp_of(d.stats)}",
+        f"HP：{d.hp}",
         f"属性：得意 {d.good_text}／苦手 {d.bad or '-'}／弱点 {d.weak or '-'}／耐性 {d.resist}",
         f"スキル：{len(d.skills)}個（コスト {d.cost}/{d.cap}）",
     ])
 
 
 def _skill_list(d: "Draft") -> str:
-    return "\n".join(f"・{n}（{SKILLS[n].describe()}）" for n in d.skills) or "なし"
+    return "\n".join(f"・{n}（{SKILLS[n].describe(d.skill_cost(n))}）" for n in d.skills) or "なし"
 
 
 def char_card(rec: dict) -> discord.Embed:
     """キャラの内容を見る画面（/キャラ確認）"""
     d = Draft(rec)
     e = discord.Embed(title=f"🧾 {d.name}", color=COLOR)
-    e.add_field(name="HP", value=str(hp_of(d.stats)), inline=True)
+    e.add_field(name="HP", value=str(d.hp), inline=True)
     e.add_field(name="特性", value=trait_text(d.trait), inline=True)
     e.add_field(name="ステータス", value="\n".join(stat_line(d, k) for k in STAT_KEYS), inline=False)
     e.add_field(name="属性", value=f"得意 {d.good_text} ／ 苦手 {d.bad}\n弱点 {d.weak} ／ 耐性 {d.resist}", inline=False)
@@ -187,9 +194,9 @@ def make_embed(sess: "Session", idx: int) -> discord.Embed:
     else:
         e.description = "内容を確認して「保存する」を押してください"
         e.add_field(name="名前", value=d.name or "-", inline=True)
-        e.add_field(name="HP", value=str(hp_of(d.stats)), inline=True)
+        e.add_field(name="HP", value=str(d.hp), inline=True)
         e.add_field(name="特性", value=trait_text(d.trait), inline=False)
-        e.add_field(name="ステータス", value=" / ".join(f"{k} {d.stats[k]}" for k in STAT_KEYS), inline=False)
+        e.add_field(name="ステータス", value=" / ".join(f"{k} {d.total(k)}" for k in STAT_KEYS), inline=False)
         e.add_field(name="属性", value=f"得意 {d.good_text} ／ 苦手 {d.bad}\n弱点 {d.weak} ／ 耐性 {d.resist}", inline=False)
         e.add_field(name=f"スキル（コスト {d.cost}/{d.cap}）", value=_skill_list(d), inline=False)
     if idx < 5:
@@ -586,7 +593,7 @@ class SkillView(discord.ui.View):
             over = "　※超過" if d.skill_cost(s.name) > remaining else ""
             opts.append(discord.SelectOption(
                 label=f"{s.name}（コスト{d.skill_cost(s.name)}）{over}"[:100],
-                description=s.describe()[:100], value=s.name, default=(s.name == d.sel_skill)))
+                description=s.describe(d.skill_cost(s.name))[:100], value=s.name, default=(s.name == d.sel_skill)))
         if not opts:
             opts = [discord.SelectOption(label="（先に属性を選んでください）", value="none")]
         self.skill = discord.ui.Select(placeholder="技を選択（コストつき）", options=opts, row=1)
