@@ -8,12 +8,14 @@ import discord
 from ephemeral import send_ephemeral
 
 from ui_battle import IN_USE
+from game.traits import TRAIT_DESC, TRAITS, trait_text
 from game.data import (
-    ALL_ELEMENTS, ELEMENT_CHOICES, MAX_SKILLS, POINT_POOL, SKILLS, STAT_BONUS_MAX, hp_of,
+    ALL_ELEMENTS, ELEMENT_CHOICES, MAGIC_ELEMENTS, MAX_SKILLS, PHYS_ELEMENTS, POINT_POOL, SKILLS,
+    STAT_BONUS_MAX, hp_of,
     STAT_INIT, STAT_KEYS, STAT_LABELS, cost_cap, skills_of_element,
 )
 
-STEP_TITLES = ["名前", "ステータス", "属性", "特性", "スキル", "確認"]
+STEP_TITLES = ["名前", "特性", "ステータス", "属性", "スキル", "確認"]
 SKILL_STEP = 4
 TRAIT_TEXT = "特性は未実装です。ごめんなさい🙏（次のバージョンで追加予定）"
 RANDOM_NAMES = ["ナナシ", "名もなき旅人", "ヴェール", "リュミナ", "ダグラス", "ミルネ", "カイト", "ソラ"]
@@ -24,7 +26,12 @@ class Draft:
     def __init__(self, record: dict | None = None):
         self.name = ""
         self.stats = dict(STAT_INIT)
-        self.good = self.bad = self.weak = self.resist = None
+        self.trait: str | None = None
+        self.good: str | None = None
+        self.good2: str | None = None
+        self.bad: str | None = None
+        self.weak: str | None = None
+        self.resists: list[str] = []
         self.skills: list[str] = []
         self.sel_stat = "STR"
         self.sel_elem = None
@@ -32,8 +39,12 @@ class Draft:
         if record:
             self.name = record["name"]
             self.stats = dict(record["stats"])
-            self.good, self.bad = record["good"], record["bad"]
-            self.weak, self.resist = record["weak"], record["resist"]
+            self.trait = record.get("trait")
+            self.good = record["good"]
+            self.good2 = record.get("good2")
+            self.bad, self.weak = record["bad"], record["weak"]
+            r = record["resist"]
+            self.resists = list(r) if isinstance(r, list) else ([r] if r else [])
             self.skills = list(record["skills"])
 
     @property
@@ -45,17 +56,38 @@ class Draft:
 
     @property
     def cap(self) -> int:
-        return cost_cap(self.stats["INT"])
+        intv = self.stats["INT"] + (5 if self.trait == "大賢者" else 0)
+        return cost_cap(intv)
+
+    def skill_cost(self, name: str) -> int:
+        base = SKILLS[name].cost
+        if self.trait == "使徒" and SKILLS[name].element == "祝福":
+            return max(0, base - 2)
+        return base
 
     @property
     def cost(self) -> int:
-        return sum(SKILLS[n].cost for n in self.skills)
+        return sum(self.skill_cost(n) for n in self.skills)
+
+    @property
+    def good_text(self) -> str:
+        vals = [v for v in (self.good, self.good2) if v]
+        return "・".join(vals) if vals else "なし"
+
+    @property
+    def resist(self) -> str:
+        r = self.resists
+        if len(r) == 6 and set(r) == set(MAGIC_ELEMENTS):
+            return "基本魔法属性"
+        if len(r) == 3 and set(r) == set(PHYS_ELEMENTS):
+            return "物理属性"
+        return "・".join(r) if r else "-"
 
     def to_record(self) -> dict:
         return {
-            "name": self.name, "stats": dict(self.stats),
-            "good": self.good, "bad": self.bad, "weak": self.weak, "resist": self.resist,
-            "skills": list(self.skills),
+            "name": self.name, "stats": dict(self.stats), "trait": self.trait,
+            "good": self.good, "good2": self.good2, "bad": self.bad, "weak": self.weak,
+            "resist": list(self.resists), "skills": list(self.skills),
         }
 
 
@@ -72,6 +104,7 @@ class Session:
         self.channel = channel        # 本人専用チャンネル
         self.edit_id = edit_id
         self.d = Draft(record)
+        self.legacy_trait = bool(record) and "trait" not in record   # 特性の実装前に作られたキャラ
         self.step = 0
         self.last_active = time.time()
         self.msg: discord.Message | None = None   # 作業中のメッセージ（同じものを書き換える）
@@ -97,8 +130,9 @@ def stat_line(d: "Draft", k: str) -> str:
 def summary_block(d: "Draft") -> str:
     return "\n".join([
         f"名前：{d.name or '-'}",
+        f"特性：{d.trait or '-'}",
         f"HP：{hp_of(d.stats)}",
-        f"属性：得意 {d.good or '-'}／苦手 {d.bad or '-'}／弱点 {d.weak or '-'}／耐性 {d.resist or '-'}",
+        f"属性：得意 {d.good_text}／苦手 {d.bad or '-'}／弱点 {d.weak or '-'}／耐性 {d.resist}",
         f"スキル：{len(d.skills)}個（コスト {d.cost}/{d.cap}）",
     ])
 
@@ -112,8 +146,9 @@ def char_card(rec: dict) -> discord.Embed:
     d = Draft(rec)
     e = discord.Embed(title=f"🧾 {d.name}", color=COLOR)
     e.add_field(name="HP", value=str(hp_of(d.stats)), inline=True)
+    e.add_field(name="特性", value=trait_text(d.trait), inline=True)
     e.add_field(name="ステータス", value="\n".join(stat_line(d, k) for k in STAT_KEYS), inline=False)
-    e.add_field(name="属性", value=f"得意 {d.good} ／ 苦手 {d.bad}\n弱点 {d.weak} ／ 耐性 {d.resist}", inline=False)
+    e.add_field(name="属性", value=f"得意 {d.good_text} ／ 苦手 {d.bad}\n弱点 {d.weak} ／ 耐性 {d.resist}", inline=False)
     e.add_field(name=f"スキル（コスト {d.cost}/{d.cap}）", value=_skill_list(d), inline=False)
     return e
 
@@ -125,35 +160,37 @@ def make_embed(sess: "Session", idx: int) -> discord.Embed:
     if idx == 0:
         e.description = "キャラクターの名前を決めてください（「名前を入力」か「おまかせ」）"
     elif idx == 1:
+        e.description = f"特性を1つ選んでください（{'オールラウンダー' if d.trait == 'オールラウンダー' else '特性は後から変えられません'}）"
+        e.add_field(name="選択中の特性", value=trait_text(d.trait), inline=False)
+    elif idx == 2:
         e.description = (f"残りポイント：**{d.remaining}** / {POINT_POOL}"
                          f"（各ステータスは初期値から最大+{STAT_BONUS_MAX}まで。使い切ると次へ進めます）")
         if sess.edit_id:
-            e.description += ("\n※未使用のポイントは残して保存できます。"
-                              "特性・属性は変更できません。INTを下げてスキルが入らなくなる場合は保存できません")
+            e.description += "\n※未使用のポイントは残して保存できます。INTを下げてスキルが入らなくなる場合は保存できません"
         e.add_field(name="ステータス", value="\n".join(stat_line(d, k) for k in STAT_KEYS), inline=False)
-    elif idx == 2:
-        e.description = ("得意と苦手、弱点と耐性は、それぞれ別の属性にしてください\n"
-                         f"得意：**{d.good or '-'}**　苦手：**{d.bad or '-'}**\n"
-                         f"弱点：**{d.weak or '-'}**　耐性：**{d.resist or '-'}**")
     elif idx == 3:
-        e.description = TRAIT_TEXT
+        labels = dict(slots_for(d))
+        e.description = "\n".join(f"{labels[k]}：**{current_value(d, k) or '-'}**" for k in labels)
+        e.description += "\n\n得意と苦手、弱点と耐性は、それぞれ別の属性にしてください"
     elif idx == 4:
         e.description = (f"残りコスト：**{d.cap - d.cost}**（上限 {d.cap} ／ 使用中 {d.cost}）"
                          f"　{len(d.skills)}/{MAX_SKILLS}個")
         e.add_field(name="選択中のスキル", value=_skill_list(d), inline=False)
         if d.sel_skill:
             sk = SKILLS[d.sel_skill]
-            after = d.cap - d.cost - sk.cost
+            cost = d.skill_cost(sk.name)
+            after = d.cap - d.cost - cost
             note = "　※コスト超過（追加できません）" if after < 0 else ""
             e.add_field(name="追加しようとしている技",
-                        value=f"{sk.name}（コスト{sk.cost}）→ 追加すると残りコスト **{after}**{note}",
+                        value=f"{sk.name}（コスト{cost}）→ 追加すると残りコスト **{after}**{note}",
                         inline=False)
     else:
         e.description = "内容を確認して「保存する」を押してください"
         e.add_field(name="名前", value=d.name or "-", inline=True)
         e.add_field(name="HP", value=str(hp_of(d.stats)), inline=True)
+        e.add_field(name="特性", value=trait_text(d.trait), inline=False)
         e.add_field(name="ステータス", value=" / ".join(f"{k} {d.stats[k]}" for k in STAT_KEYS), inline=False)
-        e.add_field(name="属性", value=f"得意 {d.good} ／ 苦手 {d.bad}\n弱点 {d.weak} ／ 耐性 {d.resist}", inline=False)
+        e.add_field(name="属性", value=f"得意 {d.good_text} ／ 苦手 {d.bad}\n弱点 {d.weak} ／ 耐性 {d.resist}", inline=False)
         e.add_field(name=f"スキル（コスト {d.cost}/{d.cap}）", value=_skill_list(d), inline=False)
     if idx < 5:
         e.add_field(name="ここまでの設定", value=summary_block(d), inline=False)
@@ -174,8 +211,8 @@ def make_view(sess: Session, idx: int):
 
 
 def add_back(view, sess: Session, idx: int):
-    back_row = {1: 3, 4: 4}.get(idx)
-    target = MENU if (sess.edit_id and idx in (1, 4)) else idx - 1
+    back_row = {1: 2, 2: 3, 4: 4}.get(idx)
+    target = MENU if (sess.edit_id and idx in (2, 4)) else idx - 1
     b = discord.ui.Button(label="一個前に戻る", style=discord.ButtonStyle.secondary, row=back_row)
 
     async def cb(i: discord.Interaction):
@@ -259,19 +296,69 @@ def auto_stats(d: Draft):
         pts -= 1
 
 
+GROUP_OPTIONS = ["基本魔法属性", "物理属性"]
+
+
+def slots_for(d: Draft) -> list:
+    """特性に合わせて、属性の選ぶ枠を決める"""
+    if d.trait == "攻めの姿勢":
+        return [("good", "得意"), ("good2", "得意（2つ目）"), ("bad", "苦手"), ("weak", "弱点")]
+    if d.trait == "オールラウンダー":
+        return [("bad", "苦手"), ("weak", "弱点"), ("group", "耐性（魔法か物理のどちらか）")]
+    return [("good", "得意"), ("bad", "苦手"), ("weak", "弱点"), ("resist", "耐性")]
+
+
+def current_value(d: Draft, attr: str):
+    if attr == "resist":
+        return d.resists[0] if d.resists else None
+    if attr == "group":
+        if d.resists and d.resists[0] in MAGIC_ELEMENTS:
+            return "基本魔法属性"
+        return "物理属性" if d.resists else None
+    return getattr(d, attr)
+
+
+def set_value(d: Draft, attr: str, v: str):
+    if attr == "resist":
+        d.resists = [v]
+    elif attr == "group":
+        d.resists = list(MAGIC_ELEMENTS) if v == "基本魔法属性" else list(PHYS_ELEMENTS)
+    else:
+        setattr(d, attr, v)
+
+
 def elem_error(d: Draft) -> str | None:
-    if not all([d.good, d.bad, d.weak, d.resist]):
+    if d.trait == "攻めの姿勢":
+        if not all([d.good, d.good2, d.bad, d.weak]):
+            return "得意（2つ）・苦手・弱点を選んでください"
+        if d.good == d.good2:
+            return "得意は別々の属性にしてください"
+        if d.bad in (d.good, d.good2):
+            return "得意と苦手は別の属性にしてください"
+        return None
+    if d.trait == "オールラウンダー":
+        if not all([d.bad, d.weak, d.resists]):
+            return "苦手・弱点・耐性（魔法か物理）を選んでください"
+        return None
+    if not all([d.good, d.bad, d.weak, d.resists]):
         return "4つの属性をすべて選んでください"
     if d.good == d.bad:
         return "得意と苦手は別の属性にしてください"
-    if d.weak == d.resist:
+    if d.weak == d.resists[0]:
         return "弱点と耐性は別の属性にしてください"
     return None
 
 
 def auto_elems(d: Draft):
-    d.good, d.bad = random.sample(ALL_ELEMENTS, 2)
-    d.weak, d.resist = random.sample(ALL_ELEMENTS, 2)
+    if d.trait == "攻めの姿勢":
+        d.good, d.good2, d.bad, d.weak = random.sample(ALL_ELEMENTS, 4)
+    elif d.trait == "オールラウンダー":
+        d.bad, d.weak = random.sample(ALL_ELEMENTS, 2)
+        d.resists = list(random.choice([MAGIC_ELEMENTS, PHYS_ELEMENTS]))
+    else:
+        d.good, d.bad = random.sample(ALL_ELEMENTS, 2)
+        d.weak, r = random.sample(ALL_ELEMENTS, 2)
+        d.resists = [r]
 
 
 def auto_skills(d: Draft):
@@ -283,7 +370,7 @@ def auto_skills(d: Draft):
             break
         if s.name in d.skills:
             continue
-        if d.cost + s.cost <= d.cap:
+        if d.cost + d.skill_cost(s.name) <= d.cap and (d.trait != "使徒" or s.element == "祝福"):
             d.skills.append(s.name)
 
 
@@ -339,7 +426,7 @@ class StatView(discord.ui.View):
 
     async def on_sel(self, i):
         self.s.d.sel_stat = self.sel.values[0]
-        await go(self.s, i, 1)
+        await go(self.s, i, 2)
 
     async def _adjust(self, i: discord.Interaction, delta: int):
         """選んでいるステータスを増減する（残りポイント・上限・初期値の範囲で、動ける分だけ動く）"""
@@ -356,7 +443,7 @@ class StatView(discord.ui.View):
             if room <= 0:
                 return await _err(i, f"{k} は初期値より下げられません")
             d.stats[k] -= room
-        await go(self.s, i, 1)
+        await go(self.s, i, 2)
 
     @discord.ui.button(label="－5", style=discord.ButtonStyle.secondary, row=1)
     async def m5(self, i, b):
@@ -385,7 +472,7 @@ class StatView(discord.ui.View):
     @discord.ui.button(label="おまかせ", style=discord.ButtonStyle.secondary, row=2)
     async def auto(self, i, b):
         auto_stats(self.s.d)
-        await go(self.s, i, 1)
+        await go(self.s, i, 2)
 
     @discord.ui.button(label="次へ", style=discord.ButtonStyle.success, row=2)
     async def nxt(self, i, b):
@@ -399,21 +486,20 @@ class StatView(discord.ui.View):
                 return await _err(i, "このキャラは保存できません（持ち主が違います）")
             self.s.storage.update(self.s.edit_id, d.to_record())
             return await show_menu(self.s, i, saved="✅ ステータスを保存しました")
-        await go(self.s, i, 2)
+        await go(self.s, i, 3)
 
 
 # ---------- 属性 ----------
 class ElemView(discord.ui.View):
-    SLOTS = [("good", "得意"), ("bad", "苦手"), ("weak", "弱点"), ("resist", "耐性")]
-
     def __init__(self, sess: Session):
         super().__init__(timeout=None)
         self.s = sess
-        for row, (attr, label) in enumerate(self.SLOTS):
+        for row, (attr, label) in enumerate(slots_for(sess.d)):
+            options = GROUP_OPTIONS if attr == "group" else ALL_ELEMENTS
+            cur = current_value(sess.d, attr)
             sel = discord.ui.Select(
-                placeholder=f"{label}属性を選択",
-                options=[discord.SelectOption(label=e, value=e, default=(getattr(sess.d, attr) == e))
-                         for e in ALL_ELEMENTS],
+                placeholder=f"{label}を選択",
+                options=[discord.SelectOption(label=e, value=e, default=(e == cur)) for e in options],
                 row=row,
             )
             sel.callback = self._make_cb(attr, sel)
@@ -421,32 +507,60 @@ class ElemView(discord.ui.View):
 
     def _make_cb(self, attr: str, sel: discord.ui.Select):
         async def cb(i):
-            setattr(self.s.d, attr, sel.values[0])
-            await go(self.s, i, 2)
+            set_value(self.s.d, attr, sel.values[0])
+            await go(self.s, i, 3)
         return cb
 
     @discord.ui.button(label="おまかせ", style=discord.ButtonStyle.secondary, row=4)
     async def auto(self, i, b):
         auto_elems(self.s.d)
-        await go(self.s, i, 2)
+        await go(self.s, i, 3)
 
     @discord.ui.button(label="次へ", style=discord.ButtonStyle.success, row=4)
     async def nxt(self, i, b):
         err = elem_error(self.s.d)
         if err:
             return await _err(i, err)
-        await go(self.s, i, 3)
+        await go(self.s, i, 4)
 
 
-# ---------- 特性（未実装） ----------
 class TraitView(discord.ui.View):
+    """特性を1つ選ぶ（キャラクリの2番目の段階）"""
+
     def __init__(self, sess: Session):
         super().__init__(timeout=None)
         self.s = sess
+        self.sel = discord.ui.Select(
+            placeholder="特性を選んでください",
+            options=[discord.SelectOption(label=t, description=TRAIT_DESC.get(t, "")[:100], value=t,
+                                          default=(t == sess.d.trait)) for t in TRAITS],
+            row=0,
+        )
+        self.sel.callback = self.on_sel
+        self.add_item(self.sel)
 
-    @discord.ui.button(label="次へ", style=discord.ButtonStyle.success)
+    def _reset_elements(self):
+        d = self.s.d
+        d.good = d.good2 = d.bad = d.weak = None
+        d.resists = []
+
+    async def on_sel(self, i):
+        if self.s.d.trait != self.sel.values[0]:
+            self._reset_elements()
+        self.s.d.trait = self.sel.values[0]
+        await go(self.s, i, 1)
+
+    @discord.ui.button(label="おまかせ", style=discord.ButtonStyle.secondary, row=1)
+    async def auto(self, i, b):
+        self._reset_elements()
+        self.s.d.trait = random.choice(TRAITS)
+        await go(self.s, i, 1)
+
+    @discord.ui.button(label="次へ", style=discord.ButtonStyle.success, row=1)
     async def nxt(self, i, b):
-        await go(self.s, i, SKILL_STEP)
+        if not self.s.d.trait:
+            return await _err(i, "特性を1つ選んでください")
+        await go(self.s, i, 2)
 
 
 # ---------- スキル ----------
@@ -465,11 +579,13 @@ class SkillView(discord.ui.View):
 
         remaining = d.cap - d.cost
         cands = [s for s in skills_of_element(d.sel_elem) if s.name not in d.skills] if d.sel_elem else []
+        cands = [s for s in cands if d.trait != "使徒" or s.element == "祝福"]
+        cands = [s for s in cands if d.trait == "使徒" or "apostle" not in s.flags]
         opts = []
         for s in cands[:25]:
-            over = "　※超過" if s.cost > remaining else ""
+            over = "　※超過" if d.skill_cost(s.name) > remaining else ""
             opts.append(discord.SelectOption(
-                label=f"{s.name}（コスト{s.cost}）{over}"[:100],
+                label=f"{s.name}（コスト{d.skill_cost(s.name)}）{over}"[:100],
                 description=s.describe()[:100], value=s.name, default=(s.name == d.sel_skill)))
         if not opts:
             opts = [discord.SelectOption(label="（先に属性を選んでください）", value="none")]
@@ -495,7 +611,7 @@ class SkillView(discord.ui.View):
         if len(d.skills) >= MAX_SKILLS:
             return await _err(i, f"スキルは最大{MAX_SKILLS}つまでです")
         sk = SKILLS[d.sel_skill]
-        if d.cost + sk.cost > d.cap:
+        if d.cost + d.skill_cost(sk.name) > d.cap:
             return await _err(i, f"コスト上限 {d.cap} を超えるため追加できません")
         d.skills.append(sk.name)
         d.sel_skill = None
@@ -545,7 +661,7 @@ class ConfirmView(discord.ui.View):
         await go(self.s, i, SKILL_STEP)
 
 
-VIEWS = [NameView, StatView, ElemView, TraitView, SkillView, ConfirmView]
+VIEWS = [NameView, TraitView, StatView, ElemView, SkillView, ConfirmView]
 
 
 async def expire_session(sess: Session):
@@ -579,16 +695,52 @@ async def idle_loop():
                 await expire_session(sess)
 
 
+class LegacyTraitView(discord.ui.View):
+    """特性の実装前に作られたキャラが、特性を一度だけ選ぶ"""
+
+    def __init__(self, sess: "Session"):
+        super().__init__(timeout=300)
+        self.s = sess
+        sel = discord.ui.Select(
+            placeholder="特性を選んでください（一度だけ選べます）",
+            options=[discord.SelectOption(label=t, description=TRAIT_DESC.get(t, "")[:100], value=t) for t in TRAITS],
+        )
+        sel.callback = self.on_pick
+        self.add_item(sel)
+
+    async def on_pick(self, i: discord.Interaction):
+        pick = i.data["values"][0]
+        if not self.s.legacy_trait:
+            return await i.response.edit_message(content="特性はすでに決まっています", view=None)
+        rec = self.s.storage.get_owned(self.s.edit_id, self.s.user_id)
+        if rec is None:
+            return await i.response.edit_message(content="このキャラは変更できません（持ち主が違います）", view=None)
+        rec["trait"] = pick
+        self.s.storage.update(self.s.edit_id, rec)
+        self.s.legacy_trait = False
+        self.s.d.trait = pick
+        self.stop()
+        await i.response.edit_message(content=f"✅ 特性を「{pick}」に決めました（以後は変更できません）", view=None)
+
+
 class EditMenuView(discord.ui.View):
     """スキル編集の最初の画面：ステータスかスキルを選ぶ"""
 
     def __init__(self, sess: "Session"):
         super().__init__(timeout=None)
         self.s = sess
+        if sess.legacy_trait:
+            b = discord.ui.Button(label="特性を選ぶ（一度だけ）", style=discord.ButtonStyle.success)
+
+            async def cb(i: discord.Interaction):
+                await i.response.send_message("特性を選んでください", view=LegacyTraitView(sess))
+
+            b.callback = cb
+            self.add_item(b)
 
     @discord.ui.button(label="ステータスを振り直す", style=discord.ButtonStyle.primary)
     async def stat(self, i, b):
-        await go(self.s, i, 1)
+        await go(self.s, i, 2)
 
     @discord.ui.button(label="スキルを編集", style=discord.ButtonStyle.primary)
     async def skill(self, i, b):

@@ -70,7 +70,7 @@ def build_embed(element: str, page: int = 0) -> discord.Embed:
 
 
 def status_embed() -> discord.Embed:
-    e = discord.Embed(title="📖 バトルバイブル：状態異常図鑑", color=COLOR)
+    e = discord.Embed(title="📖 バトルバイブル：状態異常/呪縛図鑑", color=COLOR)
     e.add_field(name="期限付き（ターン数はスキルごとに決まる）", value=(
         "**挑発**：被ダメージ+10%。敵の単体攻撃が、必ずこの味方に向く\n"
         "**足枷**：AGIが0になる（行動の順番が最後になる）\n"
@@ -90,6 +90,22 @@ def status_embed() -> discord.Embed:
     return e
 
 
+def buff_embed() -> discord.Embed:
+    e = discord.Embed(title="📖 バトルバイブル：バフ/デバフ図鑑", color=COLOR)
+    e.add_field(name="バフ", value=(
+        "**鉄壁**：次に受ける、HPが0になる攻撃を1回だけ無効にする\n"
+        "**反射**：次に受ける魔法攻撃を1回だけ、攻撃してきた相手に返す\n"
+        "**納刀**：次の斬撃の威力が1.3倍になる\n"
+        "**脅威の命中率**：射撃のクリティカル率が2倍になる（重なるたびに2倍ずつ）\n"
+        "**守護者の覚悟**：与ダメージ−2.5%、被ダメージ−5%\n"
+        "**ヘイスト**：AGI+3（重なるたびに+3）\n"
+        "**再生**：毎ラウンド、最大HPの10%回復する\n"
+        "**カウンター**：次の物理攻撃を無効にして、1.25倍で返す\n"
+        "**シャドーボクシング**：次の打撃攻撃のDEX+20"), inline=False)
+    e.add_field(name="デバフ", value="**鈍足**：AGI−3。永続で、重ねがけはできない", inline=False)
+    return e
+
+
 def crit_embed() -> discord.Embed:
     e = discord.Embed(title="📖 バトルバイブル：クリティカル効果", color=COLOR)
     e.add_field(name="基礎魔法", value="\n".join(f"**{el}**：{ELEMENT_NOTES[el]}" for el in MAGIC_ELEMENTS), inline=False)
@@ -101,8 +117,13 @@ def crit_embed() -> discord.Embed:
 
 
 def trait_embed() -> discord.Embed:
-    return discord.Embed(title="📖 バトルバイブル：特性図鑑",
-                         description="特性は準備中です。次の版で追加します。", color=COLOR)
+    from game.traits import TRAIT_DESC, TRAITS
+    e = discord.Embed(title="📖 バトルバイブル：特性図鑑", color=COLOR)
+    lines = [f"**{t}**：{TRAIT_DESC.get(t, '')}" for t in TRAITS]
+    half = (len(lines) + 1) // 2
+    e.add_field(name="特性（1）", value="\n\n".join(lines[:half])[:1024], inline=False)
+    e.add_field(name="特性（2）", value="\n\n".join(lines[half:])[:1024], inline=False)
+    return e
 
 
 def codex_panel_embed() -> discord.Embed:
@@ -167,9 +188,13 @@ class BibleRootView(discord.ui.View):
     async def skill(self, i: discord.Interaction, b):
         await send_ephemeral(i, "属性を選んでください", view=SkillSelectView())
 
-    @discord.ui.button(label="状態異常図鑑", style=discord.ButtonStyle.primary, custom_id="bible:status")
+    @discord.ui.button(label="状態異常/呪縛図鑑", style=discord.ButtonStyle.primary, custom_id="bible:status")
     async def status(self, i: discord.Interaction, b):
         await send_ephemeral(i, embed=status_embed())
+
+    @discord.ui.button(label="バフ/デバフ図鑑", style=discord.ButtonStyle.primary, custom_id="bible:buff")
+    async def buff(self, i: discord.Interaction, b):
+        await send_ephemeral(i, embed=buff_embed())
 
     @discord.ui.button(label="特性図鑑", style=discord.ButtonStyle.primary, custom_id="bible:trait")
     async def trait(self, i: discord.Interaction, b):

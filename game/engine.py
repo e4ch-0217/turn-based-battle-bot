@@ -13,11 +13,16 @@ from config import (
     PARALYSIS_CHANCE, PARALYSIS_TURNS, SHOOT_CRIT_MULT, STOP_CHANCE,
 )
 from game.data import POWER_SINGLE, hp_of
+from game.traits import TRAIT_CRIT
 from messages import text
 
 TACKLE_CHARGED_POWER = POWER_SINGLE["大"]
 ABSORB_RATE = 0.25          # 吸収：与えたダメージの25%を回復
 ABSORB_CRIT_MULT = 2.0       # 吸収のクリティカル時は回復量200%
+
+
+def skill_flags_of(skill) -> frozenset:
+    return skill.flags
 
 
 def attack_mult(value: int) -> float:
@@ -60,6 +65,12 @@ class Unit:
     charged: bool = False
     sheathe: bool = False
     pending_extra: bool = False
+    goods: Optional[list] = None          # 得意属性（攻めの姿勢で2つになる）
+    resists: Optional[list] = None        # 耐性属性（オールラウンダーでは群のすべて）
+    trait: Optional[str] = None           # 特性
+    agi_bonus: int = 0                    # ウォーミングアップ：ラウンドごとに加算されるAGI
+    perm_turns: int = 0                   # 天然の治癒力：永続の状態異常が消えるまでの残り
+    burn_double: bool = False             # 黒こげ：この火傷のダメージが2倍
     reflect: bool = False         # ディバイン・シールド：次の魔法攻撃を1回反射
     left: bool = False            # 退場済み（以後は敵の対象にもならず、行動もしない）
     taunt: int = 0                # 挑発（期限付き）：被ダメ+10%、敵の攻撃先が自分になる
@@ -77,8 +88,14 @@ class Unit:
 
     def __post_init__(self):
         self.hp_max = hp_of(self.stats)
+        if self.trait == "体力お化け":
+            self.hp_max = round(self.hp_max * 1.1)
         self.hp = self.hp_max
         self.uses = {s.name: s.uses for s in self.skills}
+        if self.goods is None:
+            self.goods = [self.good] if self.good else []
+        if self.resists is None:
+            self.resists = [self.resist] if self.resist else []
 
     @property
     def alive(self) -> bool:
@@ -94,6 +111,7 @@ class Unit:
         base = self.stats["AGI"] - (3 if self.slow else 0)
         if self.haste_turns:
             base += 3 * self.haste_stacks
+        base += self.agi_bonus
         return max(0, base)
 
     def status_tags(self) -> list[str]:
@@ -124,6 +142,10 @@ class Unit:
             return False
         if self.betray and skill.element == "祝福":
             return False          # 背信：祝福属性のスキルが使えない
+        if self.trait == "使徒" and skill.element != "祝福":
+            return False          # 使徒：祝福属性以外は使えない
+        if "apostle" in skill.flags and self.trait != "使徒":
+            return False          # 使徒の技（リザレクションフィールド・サンクチュアリ）は使徒だけ
         if "charge" in skill.flags and self.statused():
             return False          # 状態異常時の飛び蹴りは使用不可
         return True
@@ -154,6 +176,7 @@ class Battle:
         self.end_reason: Optional[str] = None
         self.pending_sleep: list = []        # 木のクリティカル：夢魔の発動待ち（発動した人）
         self.curses: list = []               # 呪縛：{kind, caster, members}
+        self.first_used_teams: set = set()   # 見様見真似：技を使ったチーム
 
     # ---------- ログ ----------
     def log(self, key: str, skill: Optional[str] = None, **values):
@@ -196,7 +219,7 @@ class Battle:
             self.log("round_header", turn=self.turn)
 
             for u in [x for x in self.units if x.alive and x.burn]:
-                dmg = BURN_DAMAGE * u.burn
+                dmg = BURN_DAMAGE * u.burn * (2 if u.burn_double else 1)
                 self._raw_damage(u, dmg)
                 self.log("burn_tick", user=u.name, damage=dmg, hp=u.hp)
                 self.summarize(f"{u.name}：火傷 {dmg}")
@@ -240,6 +263,14 @@ class Battle:
                         dmg = round(u.hp_max * 0.10)
                         self._raw_damage(u, dmg)
                         self.log("curse_tick", user=u.name, damage=dmg, hp=u.hp)
+                if u.perm_turns:
+                    u.perm_turns -= 1
+                    if u.perm_turns == 0:
+                        u.burn = 0
+                        u.burn_double = False
+                        u.slash = False
+                if u.trait == "ウォーミングアップ" and ("火" in u.goods or "火" in u.resists):
+                    u.agi_bonus += 2
                 u.counter = False
                 if u.skip_next:
                     u.skip_next = False
@@ -268,10 +299,16 @@ class Battle:
             return
         if u.stun:
             u.stun = 0
-            self.log("skip_stun", user=u.name)
-            self.summarize(f"{u.name}：硬直で動けず")
-            await self.flush()
-            return
+            if u.trait == "意地っ張り":
+                dmg = max(1, round(POWER_SINGLE["極小"] * defense_mult(u.stats["VIT"])))
+                dealt = self._hit(u, dmg)
+                self.log("stun_hit", user=u.name, damage=dealt, hp=u.hp)
+                self.summarize(f"{u.name}：意地っ張りで硬直せず、{dealt} ダメージ")
+            else:
+                self.log("skip_stun", user=u.name)
+                self.summarize(f"{u.name}：硬直で動けず")
+                await self.flush()
+                return
         if u.paralysis and random.random() < PARALYSIS_CHANCE:
             self.log("skip_paralysis", user=u.name)
             self.summarize(f"{u.name}：麻痺で動けず")
@@ -356,6 +393,7 @@ class Battle:
             self.summarize(f"{u.name}：{s.name}（不発）")
             return
 
+        self._maybe_copy(u, s)
         targets = self._targets(u, s, action.target)
         self._consume(u, s)
         self.log("use", skill=s.name, user=u.name)
@@ -395,6 +433,9 @@ class Battle:
                 self.log("apply_betray", target=t.name)
         elif s.name == "泥沼":
             for t in targets:
+                if t.trait == "馬鹿は風邪をひかない":
+                    self.log("immune", target=t.name)
+                    continue
                 t.slow = True
                 self.log("apply_slow", target=t.name)
         elif s.name == "ディバインフィールド":
@@ -447,6 +488,43 @@ class Battle:
                 self.log("apply_sleep", target=t.name)
             else:
                 self.log("sleep_failed", target=t.name)
+        elif "dispel_enemy" in skill_flags_of(s):
+            for t in targets:
+                t.reflect = False
+                t.counter = False
+                t.sheathe = False
+                self.log("dispel", target=t.name)
+        elif "revive_team" in skill_flags_of(s):
+            # 戦闘不能の味方も含め、チーム全員を最大HPの50%にする（神隠しの呪縛の味方は蘇生しない）
+            for a in self.units:
+                if a.team != u.team or a.left:
+                    continue
+                if not a.alive and self._has_curse(a, "神隠し"):
+                    continue
+                a.hp = max(1, round(a.hp_max * 0.50))
+                a.sleep = False
+                self.log("revive", target=a.name, hp=a.hp)
+        elif "sanctuary" in skill_flags_of(s):
+            for a in self.units:
+                if a.team != u.team or not a.alive:
+                    continue
+                self._cleanse(a)
+                a.slow = False
+                before = a.hp
+                a.hp = min(a.hp_max, a.hp + round(a.hp_max * 0.50))
+                self.log("heal_ally", target=a.name, heal=a.hp - before, hp=a.hp)
+                a.reflect = True
+                a.regen_turns = 2
+                a.haste_stacks += 1
+                a.haste_turns = 2 + 1
+            for e in self.units:
+                if e.team != u.team and e.alive:
+                    e.reflect = False
+                    e.counter = False
+                    e.sheathe = False
+            for k in u.uses:
+                u.uses[k] = 0            # サンクチュアリを使ったキャラは、以降すべての技が使えない
+            self.log("sanctuary", user=u.name)
         elif s.name == "リジェネフィールド":
             for t in targets:
                 t.regen_turns = 3
@@ -497,6 +575,8 @@ class Battle:
         if u.shadow and s.kind == "phys" and s.element == "打撃":
             dex += 20                       # シャドーボクシング：次の打撃のDEX+20
         rate = dex / 2                       # DEX ÷ 2（%）
+        if u.trait in TRAIT_CRIT and TRAIT_CRIT[u.trait][0] == s.element:
+            rate += TRAIT_CRIT[u.trait][1]   # 属性のクリティカル率アップ（特性）
         if s.element == "射撃":
             rate *= 2 ** u.threat            # 脅威の命中率：射撃のクリティカル率が2倍ずつ
         return min(100.0, rate) / 100
@@ -509,8 +589,8 @@ class Battle:
 
         atk = attack_mult(u.stats["STR" if phys else "MAT"])
         dfn = defense_mult(t.stats["VIT" if phys else "MDF"])
-        el_a = 1.15 if s.element == u.good else (0.9 if s.element == u.bad else 1.0)
-        el_d = 1.3 if s.element == t.weak else (0.8 if s.element == t.resist else 1.0)
+        el_a = 1.15 if s.element in u.goods else (0.9 if s.element == u.bad else 1.0)
+        el_d = 1.3 if s.element == t.weak else (0.8 if s.element in t.resists else 1.0)
 
         crit = random.random() < self._crit_chance(u, s)
         mult = 1.0
@@ -608,6 +688,37 @@ class Battle:
         """期限付きの状態異常。ラウンド中に付けたとき、そのラウンドの終わりも1回含めて、turns ラウンド続く"""
         setattr(t, attr, turns + 1)
 
+    def _apply_perm(self, t: Unit):
+        """天然の治癒力の持ち主が永続の状態異常を受けたら、2ラウンドで消える期限を付ける"""
+        if t.trait == "天然の治癒力" and not t.perm_turns:
+            t.perm_turns = 2
+
+    def _plasma(self, target: Unit, kind: str):
+        """プラズマスパーク：敵が麻痺なら火傷を、火傷なら麻痺を付ける（再帰はしない）"""
+        if not target.alive:
+            return
+        holders = [h for h in self.units if h.alive and h.trait == "プラズマスパーク" and h.team != target.team]
+        if not holders:
+            return
+        if kind == "paralysis":
+            target.burn += 1
+            self._apply_perm(target)
+            self.log("plasma", target=target.name, kind="火傷")
+        else:
+            target.paralysis += PARALYSIS_TURNS
+            self.log("plasma", target=target.name, kind="麻痺")
+
+    def _maybe_copy(self, u: Unit, s):
+        """見様見真似：相手チームが最初に使った技を、持ち主がこの試合の間、覚える"""
+        if u.team in self.first_used_teams:
+            return
+        self.first_used_teams.add(u.team)
+        for h in self.units:
+            if h.team != u.team and h.trait == "見様見真似" and s.name not in h.uses:
+                h.skills.append(s)
+                h.uses[s.name] = s.uses
+                self.log("copy_skill", user=h.name, skill=s.name)
+
     def _add_curse(self, kind: str, caster: Unit, members: list):
         self.curses.append({"kind": kind, "caster": caster.key, "members": {m.key for m in members}})
 
@@ -626,14 +737,27 @@ class Battle:
         el = s.element
         if el == "火":
             t.burn += 1
+            if u.trait == "黒こげ":
+                t.burn_double = True
+            self._apply_perm(t)
             self.log("apply_burn", target=t.name)
+            self._plasma(t, "burn")
         elif el == "水":
             # 浄化を発動（味方全体の状態異常とデバフを解除）
             self.log("use", skill="浄化", user=u.name)
-            for a in self.units:
-                if a.team == u.team and a.alive:
-                    self._cleanse(a)
+            allies = [a for a in self.units if a.team == u.team and a.alive]
+            for a in allies:
+                self._cleanse(a)
             self.log("cleanse_all")
+            if u.trait == "湧き水":
+                for a in allies:
+                    a.regen_turns = 3
+                    self.log("regen_gain", target=a.name)
+            elif u.trait == "通り水":
+                for a in allies:
+                    a.haste_stacks += 1
+                    a.haste_turns = 2 + 1
+                    self.log("haste_gain", target=a.name)
         elif el == "木":
             self.pending_sleep.append(u)     # 発動はこの行動のあと、発動したプレイヤーが対象を選ぶ
         elif el == "風":
@@ -643,13 +767,15 @@ class Battle:
             u.tekkeki = True
             self.log("tekkeki_gain", user=u.name)
         elif el == "雷":
-            t.paralysis += PARALYSIS_TURNS
+            t.paralysis += PARALYSIS_TURNS + (2 if u.trait == "後引く痺れ" else 0)
             self.log("apply_paralysis", target=t.name)
+            self._plasma(t, "paralysis")
         elif el == "打撃":
             t.stun = 1
             self.log("apply_stun", target=t.name)
         elif el == "斬撃":
             t.slash = True
+            self._apply_perm(t)
             self.log("apply_slash", target=t.name)
         elif el == "射撃":
             u.threat += 1

@@ -147,6 +147,10 @@ def _build_skills() -> dict:
     add(Skill("ホーリーリザレクション", "special", "祝福", "", "ally_dead_one", 4, 2))
     add(Skill("セラフィックリザレクション", "special", "祝福", "", "ally_dead_one", 6, 1))
     add(Skill("リジェネフィールド", "special", "祝福", "", "ally_all", 4, 3))
+    # 祝福（1.0.1）
+    add(Skill("フェアリーソング", "special", "祝福", "", "enemy_all", 4, 2, flags=F({"dispel_enemy"})))
+    add(Skill("リザレクションフィールド", "special", "祝福", "", "ally_all", 12, 1, flags=F({"apostle", "revive_team"})))
+    add(Skill("サンクチュアリ", "special", "祝福", "", "ally_all", 12, 1, flags=F({"apostle", "sanctuary"})))
     # 呪怨（呪縛・睡魔）
     add(Skill("睡魔", "special", "呪怨", "", "enemy_one", 3, 3))
     add(Skill("共鳴", "special", "呪怨", "", "enemy_one", 5, 1))

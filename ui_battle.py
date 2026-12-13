@@ -26,10 +26,19 @@ async def _err(i: discord.Interaction, msg: str):
 
 
 def build_unit(cid: int, rec: dict, owner_id: int, team: int) -> Unit:
+    stats = dict(rec["stats"])
+    trait = rec.get("trait")
+    if trait == "大賢者":
+        stats["INT"] = stats.get("INT", 10) + 5
+        stats["DEX"] = stats.get("DEX", 10) + 3
+    goods = [rec["good"]] + ([rec["good2"]] if rec.get("good2") else [])
+    resist = rec["resist"]
+    resists = list(resist) if isinstance(resist, list) else [resist]
     return Unit(
-        key=str(cid), owner_id=owner_id, name=rec["name"], team=team, stats=rec["stats"],
-        good=rec["good"], bad=rec["bad"], weak=rec["weak"], resist=rec["resist"],
+        key=str(cid), owner_id=owner_id, name=rec["name"], team=team, stats=stats,
+        good=rec["good"], bad=rec["bad"], weak=rec["weak"], resist=resists[0] if resists else None,
         skills=[SKILLS[n] for n in rec["skills"]],
+        goods=goods, resists=resists, trait=trait,
     )
 
 
@@ -599,7 +608,7 @@ class DiscordBattleIO:
             if u.left:
                 blocks.append(f"**{u.name}**　退場")
                 continue
-            lines = [f"**{u.name}**　HP:{u.hp}/{u.hp_max}", f"得意属性：{u.good}"]
+            lines = [f"**{u.name}**　HP:{u.hp}/{u.hp_max}", f"得意属性：{'・'.join(u.goods)}"]
             ailments = []
             if u.burn:
                 ailments.append(f"火傷×{u.burn}")
