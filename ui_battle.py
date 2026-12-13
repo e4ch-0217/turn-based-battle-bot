@@ -31,9 +31,9 @@ def build_unit(cid: int, rec: dict, owner_id: int, team: int) -> Unit:
     trait = rec.get("trait")
     for key, value in TRAIT_STAT_BONUS.get(trait, {}).items():
         stats[key] = stats.get(key, 10) + value
-    goods = [rec["good"]] + ([rec["good2"]] if rec.get("good2") else [])
+    goods = [g for g in (rec.get("good"), rec.get("good2")) if g]   # オールラウンダーは得意属性なし
     resist = rec["resist"]
-    resists = list(resist) if isinstance(resist, list) else [resist]
+    resists = [r for r in (resist if isinstance(resist, list) else [resist]) if r]
     return Unit(
         key=str(cid), owner_id=owner_id, name=rec["name"], team=team, stats=stats,
         good=rec["good"], bad=rec["bad"], weak=rec["weak"], resist=resists[0] if resists else None,
@@ -401,9 +401,9 @@ class LeaveConfirm(discord.ui.View):
 
     @discord.ui.button(label=M["btn_leave_yes"], style=discord.ButtonStyle.danger)
     async def yes(self, i: discord.Interaction, b):
+        await i.response.edit_message(content="退場しました", view=None)
         for u in self.units:
             await self.io.leave(u)
-        await i.response.edit_message(content="退場しました", view=None)
         self.stop()
 
     @discord.ui.button(label=M["btn_leave_no"], style=discord.ButtonStyle.secondary)
@@ -496,13 +496,13 @@ class OwnerMenu(discord.ui.View):
                 opts.append(discord.SelectOption(
                     label=s.name, description=s.describe(skill_cost(self.unit.trait, s))[:100], value=s.name,
                     default=(self.skill is not None and self.skill.name == s.name)))
-        sel = discord.ui.Select(custom_id="skill", placeholder=f"{u.name}：技を選択", options=opts[:25], row=0)
+        sel = discord.ui.Select(custom_id=f"skill:{self.idx}", placeholder=f"{u.name}：技を選択", options=opts[:25], row=0)
         sel.callback = self.on_select
         self.add_item(sel)
 
         if self.skill is not None and "charge" in self.skill.flags and not u.charged:
             ch = discord.ui.Select(
-                custom_id="charge", placeholder="通常攻撃 / 助走をつける", row=1,
+                custom_id=f"charge:{self.idx}", placeholder="通常攻撃 / 助走をつける", row=1,
                 options=[discord.SelectOption(label="通常攻撃", value="0", default=not self.charge),
                          discord.SelectOption(label="助走をつける（このターンは攻撃しない）", value="1",
                                               default=self.charge)])
@@ -520,7 +520,7 @@ class OwnerMenu(discord.ui.View):
                                             default=(self.target is x)) for x in pool[:25]]
             if not tg_opts:
                 tg_opts = [discord.SelectOption(label="対象がいません", value="__none__")]
-            tg = discord.ui.Select(custom_id="target", placeholder="対象を選択", options=tg_opts, row=2)
+            tg = discord.ui.Select(custom_id=f"target:{self.idx}", placeholder="対象を選択", options=tg_opts, row=2)
             tg.callback = self.on_select
             self.add_item(tg)
 
@@ -537,7 +537,9 @@ class OwnerMenu(discord.ui.View):
         return [x for x in self.io.units if x.team == self.unit.team and x.alive]
 
     async def on_select(self, i: discord.Interaction):
-        cid = i.data["custom_id"]
+        cid, _, idx = i.data["custom_id"].partition(":")
+        if idx != str(self.idx):         # 前のキャラの画面からの操作は無視して、今の画面を出し直す
+            return await i.response.edit_message(content=self.summary(), view=self)
         v = i.data["values"][0]
         if cid == "skill":
             self.skill = None if v == "__none__" else SKILLS[v]
@@ -608,7 +610,7 @@ class DiscordBattleIO:
             if u.left:
                 blocks.append(f"**{u.name}**　退場")
                 continue
-            lines = [f"**{u.name}**　HP:{u.hp}/{u.hp_max}", f"得意属性：{'・'.join(u.goods)}"]
+            lines = [f"**{u.name}**　HP:{u.hp}/{u.hp_max}", f"得意属性：{'・'.join(u.goods) or 'なし'}"]
             ailments = []
             if u.burn:
                 ailments.append(f"火傷×{u.burn}")
