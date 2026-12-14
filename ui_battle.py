@@ -170,8 +170,8 @@ class Recruit:
                 asyncio.create_task(self.start())
         return on_pick
 
-    async def _open_progress_channel(self):
-        """対戦専用の進行チャンネル（全員が閲覧可、書き込みはBotのみ）"""
+    async def _open_progress_channel(self, units: list):
+        """対戦専用の進行チャンネル（全員が閲覧可。書き込みは参加プレイヤーだけ）"""
         guild = self.channel.guild
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(
@@ -179,6 +179,9 @@ class Recruit:
             guild.me: discord.PermissionOverwrite(
                 view_channel=True, send_messages=True, manage_channels=True),
         }
+        for u in units:
+            overwrites[discord.Object(id=u.owner_id)] = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True)
         try:
             ch = await guild.create_text_channel(
                 f"対戦-{random.randint(1000, 9999)}", overwrites=overwrites,
@@ -201,7 +204,7 @@ class Recruit:
                 _, rec = self.storage.get(en["char_id"])
                 units.append(build_unit(en["char_id"], rec, en["user_id"], team))
 
-        progress, own = await self._open_progress_channel()
+        progress, own = await self._open_progress_channel(units)
         io = DiscordBattleIO(progress, self.mode, units)
         battle = Battle(units, io, self.mode, self.max_turns)
         io.battle = battle
@@ -624,6 +627,9 @@ class DiscordBattleIO:
         for u in self.units if units is None else units:
             if u.left:
                 blocks.append(f"**{u.name}**　退場")
+                continue
+            if not u.alive:
+                blocks.append(f"{u.name}-ダウン")
                 continue
             lines = [f"**{u.name}**　HP:{u.hp}/{u.hp_max}", f"得意属性：{'・'.join(u.goods) or 'なし'}"]
             ailments = []
