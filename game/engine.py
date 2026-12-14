@@ -12,7 +12,7 @@ from config import (
     BURN_DAMAGE, CRIT_MULT, KNIFE_SLASH_CHANCE, LOG_LINE_DELAY_SEC, LOG_ROUND_DELAY_SEC,
     PARALYSIS_CHANCE, PARALYSIS_TURNS, SHOOT_CRIT_MULT, STOP_CHANCE,
 )
-from game.data import POWER_SINGLE, hp_of
+from game.data import POWER_SINGLE, hp_of, MAGIC_ELEMENTS
 from game.traits import TRAIT_CRIT, apply_hp_trait
 from messages import text
 
@@ -85,10 +85,12 @@ class Unit:
     counter: bool = False         # カウンター（バフ）：このラウンドの間、次の物理攻撃を無効化して1.25倍で返す
     skip_next: bool = False       # カウンターを使ったため、次のターンは行動できない
     shadow: bool = False          # シャドーボクシング（バフ）：次の打撃攻撃のDEX+20
+    first_guard: bool = False     # あれ、もう始まってます？：最初のターンだけ、攻撃を1回受けない
 
     def __post_init__(self):
         self.hp_max = apply_hp_trait(self.trait, hp_of(self.stats))
         self.hp = self.hp_max
+        self.first_guard = self.trait == "あれ、もう始まってます？"
         self.uses = {s.name: s.uses for s in self.skills}
         if self.goods is None:
             self.goods = [self.good] if self.good else []
@@ -209,7 +211,20 @@ class Battle:
         await self.flush()
 
     # ---------- 進行 ----------
+    def _start_traits(self):
+        """試合開始時に発動する特性"""
+        for u in self.units:
+            if u.trait != "飛ばしていこう！！！" or not u.alive:
+                continue
+            self.log("start_haste", user=u.name)
+            for a in self.units:
+                if a.team == u.team and a.alive:
+                    a.haste_stacks += 1
+                    a.haste_turns = 2          # 1ターン目と2ターン目
+                    self.log("haste_gain", target=a.name)
+
     async def run(self) -> dict:
+        self._start_traits()
         while not self.ended():
             if self.max_turns and self.turn >= self.max_turns:
                 break
@@ -270,6 +285,7 @@ class Battle:
                 if u.trait == "ウォーミングアップ" and ("火" in u.goods or "火" in u.resists):
                     u.agi_bonus += 2
                 u.counter = False
+                u.first_guard = False
                 if u.skip_next:
                     u.skip_next = False
                     u.stun = 1
@@ -529,6 +545,8 @@ class Battle:
                 self.log("regen_gain", target=t.name)
         elif "knife" in s.flags:
             for t in targets:
+                if self._dodge_first(t):
+                    continue
                 if random.random() < KNIFE_SLASH_CHANCE:
                     t.slash = True
                     self.log("apply_slash", target=t.name)
@@ -568,7 +586,20 @@ class Battle:
         if u.uses[s.name] is not None:
             u.uses[s.name] -= 1
 
+    def _dodge_first(self, t: Unit) -> bool:
+        if not t.first_guard:
+            return False
+        t.first_guard = False
+        self.log("first_guard", target=t.name)
+        return True
+
+    @staticmethod
+    def _ibushi(u: Unit, s) -> bool:
+        return u.trait == "いぶし銀" and s.kind == "magic" and s.element in MAGIC_ELEMENTS
+
     def _crit_chance(self, u: Unit, s) -> float:
+        if self._ibushi(u, s):
+            return 0.0
         dex = u.stats["DEX"] + (50 if "dash50" in s.flags else 0)
         if u.shadow and s.kind == "phys" and s.element == "打撃":
             dex += 20                       # シャドーボクシング：次の打撃のDEX+20
@@ -580,6 +611,8 @@ class Battle:
         return min(100.0, rate) / 100
 
     def _strike(self, u: Unit, t: Unit, s) -> int:
+        if self._dodge_first(t):
+            return 0
         phys = s.kind == "phys"
         base = TACKLE_CHARGED_POWER if ("charge" in s.flags and u.charged) else s.power
         if "half" in s.flags:
@@ -603,6 +636,8 @@ class Battle:
                 mult *= SHEATHE_MULT
                 u.sheathe = False
 
+        if self._ibushi(u, s):
+            mult *= 1.1                       # いぶし銀：基本魔法のダメージ+10%
         if t.taunt:
             mult *= 1.1                       # 挑発中は被ダメージ+10%
         if u.guardian:
@@ -761,6 +796,10 @@ class Battle:
         elif el == "風":
             u.pending_extra = True
             self.log("extra_gain", user=u.name)
+            if u.trait == "かまいたち" and t.alive:
+                t.slash = True
+                self._apply_perm(t)
+                self.log("apply_slash", target=t.name)
         elif el == "土":
             u.tekkeki = True
             self.log("tekkeki_gain", user=u.name)

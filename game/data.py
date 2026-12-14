@@ -127,7 +127,7 @@ def _build_skills() -> dict:
 
     # 特殊魔法（祝福・呪怨）
     add(Skill("浄化", "special", "祝福", "", "ally_all", 3, 2))
-    add(Skill("守護", "special", "祝福", "", "self", 4, 3))
+    add(Skill("守護", "special", "祝福", "", "self", 4, 2))
     add(Skill("ディバイン・シールド", "special", "祝福", "", "self", 5, 2, flags=F({"reflect"})))
     add(Skill("夢魔", "special", "呪怨", "", "enemy_one", 5, 2))
     # 挑発・足枷・背信・鈍足（仕様 0.8.0）

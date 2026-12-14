@@ -14,6 +14,8 @@ DEFAULT = {
     "miss_target": "{user} の「{skill}」は対象がいないため不発",
     "cannot_use": "{user} は「{skill}」を使えない",
     "extra_action": "🌪 {user} は追加行動！",
+    "start_haste": "🚀 {user} の「飛ばしていこう！！！」！",
+    "first_guard": "👀 {target} は「あれ、もう始まってます？」で攻撃をかわした",
     "no_input": "{user} は時間内に行動を選ばなかった（不発）",
 
     # 行動できない状態

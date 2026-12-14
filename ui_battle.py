@@ -305,7 +305,9 @@ class BattleSetupView(discord.ui.View):
             custom_id="size", placeholder="人数", row=1,
             options=[discord.SelectOption(label="1v1", value="1"),
                      discord.SelectOption(label="2v2", value="2"),
-                     discord.SelectOption(label="3v3", value="3")],
+                     discord.SelectOption(label="3v3", value="3"),
+                     discord.SelectOption(label="4v4", value="4"),
+                     discord.SelectOption(label="5v5", value="5")],
         )
         self.mode_sel = discord.ui.Select(
             custom_id="mode", placeholder="進行方式", row=2,
@@ -571,6 +573,19 @@ class OwnerMenu(discord.ui.View):
         await i.response.edit_message(content=self.summary(), view=self)
 
 
+def _add_long_field(e: discord.Embed, name: str, value: str, sep: str):
+    """1欄は1024字までなので、長いときは区切りのよい所で複数の欄に分ける"""
+    chunks = []
+    for part in value.split(sep):
+        part = part[:1024]
+        if chunks and len(chunks[-1]) + len(sep) + len(part) <= 1024:
+            chunks[-1] += sep + part
+        else:
+            chunks.append(part)
+    for n, chunk in enumerate(chunks):
+        e.add_field(name=name if n == 0 else "\u200b", value=chunk, inline=False)
+
+
 # ---------- 対戦中の入出力 ----------
 class DiscordBattleIO:
     def __init__(self, channel, mode: str, units: list):
@@ -604,9 +619,9 @@ class DiscordBattleIO:
         prev = self.battle.prev_summary if self.battle else []
         return "\n".join(f"・{line}" for line in prev) or "（なし）"
 
-    def _status_text(self) -> str:
+    def _status_text(self, units: list | None = None) -> str:
         blocks = []
-        for u in self.units:
+        for u in self.units if units is None else units:
             if u.left:
                 blocks.append(f"**{u.name}**　退場")
                 continue
@@ -642,6 +657,8 @@ class DiscordBattleIO:
             if debuffs:
                 lines.append("デバフ：" + "・".join(debuffs))
             buffs = []
+            if u.first_guard:
+                buffs.append("あれ、もう始まってます？（1回回避）")
             if u.tekkeki:
                 buffs.append("鉄壁")
             if u.sheathe:
@@ -668,8 +685,14 @@ class DiscordBattleIO:
     def _embed(self, turn: int, suffix: str = "") -> discord.Embed:
         e = discord.Embed(title=text("prompt_title", turn=turn, mode=MODE_NAMES[self.mode]) + suffix,
                           color=COLOR)
-        e.add_field(name=M["prompt_prev_title"], value=self._prev_text(), inline=False)
-        e.add_field(name=M["prompt_status_title"], value=self._status_text(), inline=False)
+        _add_long_field(e, M["prompt_prev_title"], self._prev_text(), "\n")
+        teams = [[u for u in self.units if u.team == t] for t in (1, 2)]
+        if max(len(members) for members in teams) >= 4:     # 4v4・5v5はパーティごとに分ける
+            for n, members in enumerate(teams, 1):
+                title = f"{M['prompt_status_title']}：パーティ{n}"
+                _add_long_field(e, title, self._status_text(members), "\n\n")
+        else:
+            _add_long_field(e, M["prompt_status_title"], self._status_text(), "\n\n")
         return e
 
     @staticmethod

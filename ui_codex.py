@@ -120,9 +120,13 @@ def trait_embed() -> discord.Embed:
     from game.traits import TRAIT_DESC, TRAITS
     e = discord.Embed(title="📖 バトルバイブル：特性図鑑", color=COLOR)
     lines = [f"**{t}**：{TRAIT_DESC.get(t, '')}" for t in TRAITS]
-    half = (len(lines) + 1) // 2
-    e.add_field(name="特性（1）", value="\n\n".join(lines[:half])[:1024], inline=False)
-    e.add_field(name="特性（2）", value="\n\n".join(lines[half:])[:1024], inline=False)
+    pages = [""]
+    for line in lines:                      # 1欄は1024字まで。超える前に次の欄へ
+        if pages[-1] and len(pages[-1]) + len(line) + 2 > 1024:
+            pages.append("")
+        pages[-1] += ("\n\n" if pages[-1] else "") + line
+    for n, page in enumerate(pages, 1):
+        e.add_field(name=f"特性（{n}）", value=page, inline=False)
     return e
 
 

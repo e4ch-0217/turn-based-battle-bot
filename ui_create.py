@@ -8,7 +8,7 @@ import discord
 from ephemeral import send_ephemeral
 
 from ui_battle import IN_USE
-from game.traits import TRAIT_DESC, TRAIT_HP_RATE, TRAITS, apply_hp_trait, skill_cost, stat_bonus, trait_text
+from game.traits import TRAIT_CRIT, TRAIT_DESC, TRAIT_HP_RATE, TRAIT_OTHER, TRAITS, apply_hp_trait, skill_cost, stat_bonus, trait_text
 from game.data import (
     ALL_ELEMENTS, ELEMENT_CHOICES, MAGIC_ELEMENTS, MAX_SKILLS, PHYS_ELEMENTS, POINT_POOL, SKILLS,
     STAT_BONUS_MAX, hp_of,
@@ -531,20 +531,25 @@ class ElemView(discord.ui.View):
         await go(self.s, i, 4)
 
 
+def trait_selects(current: str | None, hint: str) -> list:
+    """特性の選択欄。1つの欄は25個までなので、2つに分ける"""
+    groups = [("属性クリティカル系", list(TRAIT_CRIT)), ("その他の特性", TRAIT_OTHER)]
+    return [discord.ui.Select(
+        placeholder=f"{hint}：{label}", row=row,
+        options=[discord.SelectOption(label=t, description=TRAIT_DESC.get(t, "")[:100], value=t,
+                                      default=(t == current)) for t in names])
+        for row, (label, names) in enumerate(groups)]
+
+
 class TraitView(discord.ui.View):
     """特性を1つ選ぶ（キャラクリの2番目の段階）"""
 
     def __init__(self, sess: Session):
         super().__init__(timeout=None)
         self.s = sess
-        self.sel = discord.ui.Select(
-            placeholder="特性を選んでください",
-            options=[discord.SelectOption(label=t, description=TRAIT_DESC.get(t, "")[:100], value=t,
-                                          default=(t == sess.d.trait)) for t in TRAITS],
-            row=0,
-        )
-        self.sel.callback = self.on_sel
-        self.add_item(self.sel)
+        for sel in trait_selects(sess.d.trait, "特性を選ぶ"):
+            sel.callback = self.on_sel
+            self.add_item(sel)
 
     def _reset_elements(self):
         d = self.s.d
@@ -552,18 +557,19 @@ class TraitView(discord.ui.View):
         d.resists = []
 
     async def on_sel(self, i):
-        if self.s.d.trait != self.sel.values[0]:
+        pick = i.data["values"][0]
+        if self.s.d.trait != pick:
             self._reset_elements()
-        self.s.d.trait = self.sel.values[0]
+        self.s.d.trait = pick
         await go(self.s, i, 1)
 
-    @discord.ui.button(label="おまかせ", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(label="おまかせ", style=discord.ButtonStyle.secondary, row=2)
     async def auto(self, i, b):
         self._reset_elements()
         self.s.d.trait = random.choice(TRAITS)
         await go(self.s, i, 1)
 
-    @discord.ui.button(label="次へ", style=discord.ButtonStyle.success, row=1)
+    @discord.ui.button(label="次へ", style=discord.ButtonStyle.success, row=2)
     async def nxt(self, i, b):
         if not self.s.d.trait:
             return await _err(i, "特性を1つ選んでください")
@@ -708,12 +714,9 @@ class LegacyTraitView(discord.ui.View):
     def __init__(self, sess: "Session"):
         super().__init__(timeout=300)
         self.s = sess
-        sel = discord.ui.Select(
-            placeholder="特性を選んでください（一度だけ選べます）",
-            options=[discord.SelectOption(label=t, description=TRAIT_DESC.get(t, "")[:100], value=t) for t in TRAITS],
-        )
-        sel.callback = self.on_pick
-        self.add_item(sel)
+        for sel in trait_selects(None, "一度だけ選べます"):
+            sel.callback = self.on_pick
+            self.add_item(sel)
 
     async def on_pick(self, i: discord.Interaction):
         pick = i.data["values"][0]
